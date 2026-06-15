@@ -16,7 +16,8 @@ SEASONS = [
     "2005-06", "2006-07", "2007-08", "2008-09", "2009-10",
     "2010-11", "2011-12", "2012-13", "2013-14", "2014-15",
     "2015-16", "2016-17", "2017-18", "2018-19", "2019-20",
-    "2020-21", "2021-22", "2022-23", "2023-24"
+    "2020-21", "2021-22", "2022-23", "2023-24", "2024-25",
+    "2025-26"
 ]
 
 
@@ -36,7 +37,7 @@ def fetch_season(season: str) -> pd.DataFrame:
         season=season,
         season_type_all_star="Regular Season",
         measure_type_detailed_defense="Base",
-        per_mode_simple="PerGame",
+        per_mode_detailed="PerGame",
         timeout=30
     )
     trad_df = trad_endpoint.get_data_frames()[0]
@@ -52,6 +53,7 @@ def fetch_season(season: str) -> pd.DataFrame:
         season=season,
         season_type_all_star="Regular Season",
         measure_type_detailed_defense="Advanced",
+        per_mode_detailed="PerGame",
         timeout=30
     )
     adv_df = adv_endpoint.get_data_frames()[0]
@@ -71,6 +73,11 @@ def fetch_season(season: str) -> pd.DataFrame:
     ]
 
     existing_adv_cols = [c for c in adv_cols if c in adv_df.columns]
+    if "NET_RATING" not in existing_adv_cols:
+        raise ValueError(
+            f"Advanced response for {season} did not include NET_RATING. "
+            "Refusing to save an incomplete advanced-stat season."
+        )
     adv_df = adv_df[existing_adv_cols]
 
     # Merge the traditional and advanced stats using PLAYER_ID as the key.
@@ -113,15 +120,16 @@ def main():
         print("\nNo data fetched — check your internet connection")
         return
 
-    combined = pd.concat(all_seasons, ignore_index=True)
-
     print(f"\n{'='*40}")
+    if failed:
+        print(f"Failed seasons: {failed}")
+        print("Raw dataset was not replaced because the refresh was incomplete.")
+        return
+
+    combined = pd.concat(all_seasons, ignore_index=True)
     print(f"Total rows:    {len(combined)}")
     print(f"Total seasons: {combined['SEASON'].nunique()}")
     print(f"Columns:       {len(combined.columns)}")
-
-    if failed:
-        print(f"Failed seasons: {failed}")
 
     # Ensure the directory exists before attempting to write the CSV file.
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)

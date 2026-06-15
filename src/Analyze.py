@@ -24,6 +24,17 @@ def add_efficiency_metrics(df: pd.DataFrame) -> pd.DataFrame:
     if {"PTS", "MIN"}.issubset(df.columns):
         df["PTS_PER_MIN"] = df["PTS"] / df["MIN"]
 
+    if {"PLUS_MINUS", "GP"}.issubset(df.columns):
+        plus_minus = pd.to_numeric(df["PLUS_MINUS"], errors="coerce")
+        games = pd.to_numeric(df["GP"], errors="coerce").replace(0, pd.NA)
+
+        # Historical CSVs often store season-total plus/minus, while nba_api's
+        # PerGame output stores it per game. Normalize both shapes here.
+        if plus_minus.abs().quantile(0.95) > 30:
+            df["PLUS_MINUS_PER_GAME"] = plus_minus / games
+        else:
+            df["PLUS_MINUS_PER_GAME"] = plus_minus
+
     # only compute TS_PCT if not already fetched from advanced stats endpoint
     # the advanced endpoint version is more accurate — don't overwrite it
     if "TS_PCT" not in df.columns:
@@ -145,8 +156,21 @@ STAT_WEIGHTS = {
 
     # team impact
     "NET_RATING": 0.15,  # highest single weight — this is the Nash fix
-    "PLUS_MINUS": 0.07,
+    "PLUS_MINUS_PER_GAME": 0.07,
     "DEF_RATING": 0.04,  # already inverted — higher = better defender
+}
+
+# Intentional fallback for the checked-in traditional-stats CSV. Without this,
+# the advanced model silently re-normalizes a partial set of weights and acts
+# like missing NET_RATING/PIE/USG_PCT data never mattered.
+BASE_STAT_WEIGHTS = {
+    "PTS":                   0.18,
+    "REB":                   0.12,
+    "AST":                   0.14,
+    "STL":                   0.08,
+    "BLK":                   0.07,
+    "TS_PCT":                0.18,
+    "PLUS_MINUS_PER_GAME":   0.23,
 }
 
 TIER_THRESHOLDS = [
@@ -158,21 +182,88 @@ TIER_THRESHOLDS = [
     (0,  "Minimum Contract"),
 ]
 
+def _age_factor(age: float, performance_score: float) -> float:
+    """
+    Age multiplier — WITH a superstar floor.
 
-def _age_factor(age: float) -> float:
-    """Young and productive = highest trade value (upside + years of control)."""
-    if age <= 23:   return 1.15
-    if age <= 28:   return 1.10
-    if age <= 31:   return 0.90
-    return 0.70
+    PROBLEM THIS FIXES:
+    A flat age curve discounts a 31-year-old Giannis the same as
+    a 31-year-old bench player. But elite talent is scarce —
+    teams pay premiums for proven stars regardless of age because
+    there's no replacement available. KD at 35 still got 4 firsts.
+
+    HOW IT WORKS:
+    performance_score is the player's CURRENT production score (0-1),
+    computed before any age adjustment. If it's high enough to mean
+    "this person is a genuine star right now," age barely matters
+    until deep decline. If it's lower, the normal steep curve applies —
+    replacement-level talent at any age is plentiful.
+    """
+    # tier 1 — franchise/superstar-level production right now
+    # scarcity premium: age barely matters until undeniable decline
+    if performance_score >= 0.70:
+        if age <= 28:   return 1.10
+        if age <= 32:   return 1.00   # no penalty — still elite, still scarce
+        if age <= 35:   return 0.90   # KD at 35 still commanded a premium
+        return 0.78
+
+    # tier 2 — all-star level production
+    elif performance_score >= 0.50:
+        if age <= 23:   return 1.15
+        if age <= 28:   return 1.10
+        if age <= 31:   return 0.95
+        if age <= 34:   return 0.80
+        return 0.65
+
+    # tier 3 — role player / replacement-level production
+    # age matters MOST here — easily replaceable at any age
+    else:
+        if age <= 23:   return 1.15
+        if age <= 28:   return 1.10
+        if age <= 31:   return 0.90
+        return 0.70
 
 
-def _durability_factor(gp: float) -> float:
-    """More games = more reliable sample and less injury risk."""
-    if gp >= 60:    return 1.00
-    if gp >= 40:    return 0.85
-    if gp >= 20:    return 0.70
-    return 0.55
+def _durability_factor(gp: float, performance_score: float) -> float:
+    """
+    Games played multiplier — also with an elite floor.
+
+    A star who plays 55 games due to load management is still
+    a known quantity worth building around. A replacement-level
+    player who plays 55 games is a bigger red flag — there's less
+    proven ceiling to offset the missed time.
+    """
+    if performance_score >= 0.70:
+        if gp >= 50:    return 1.00
+        if gp >= 35:    return 0.90
+        return 0.80
+
+    else:
+        if gp >= 60:    return 1.00
+        if gp >= 40:    return 0.85
+        if gp >= 20:    return 0.70
+        return 0.55
+
+
+def _scarcity_bonus(performance_score: float) -> float:
+    """
+    Smooth scarcity premium for elite performers.
+
+    WHY: Top-tier talent is irreplaceable. Teams pay premiums
+    beyond what raw stats suggest because there's no alternative
+    supply — this is the "Giannis effect."
+
+    HOW: ramps smoothly from 1.0x at performance_score=0.60
+    up to 1.20x at performance_score=0.85+.
+    Smooth ramp avoids a hard cliff where 0.69 vs 0.71 produces
+    a jarring jump in trade_score.
+    """
+    if performance_score <= 0.60:
+        return 1.0
+
+    # min(..., 1.0) caps the ramp so it never exceeds the 0.60→0.85 range
+    ramp = min((performance_score - 0.60) / 0.25, 1.0)
+    return 1.0 + (0.20 * ramp)
 
 
 def _assign_tier(score: float) -> str:
@@ -343,17 +434,25 @@ def _era_normalize(df: pd.DataFrame, stat: str) -> pd.Series:
     return df.groupby("SEASON")[stat].transform(normalize_group)
 
 
+def _trade_model_weights(df: pd.DataFrame) -> tuple[str, dict[str, float]]:
+    """Choose a complete scoring profile that matches the available data."""
+    if "NET_RATING" in df.columns and df["NET_RATING"].notna().any():
+        return "advanced_net_rating", STAT_WEIGHTS
+    return "traditional_plus_minus", BASE_STAT_WEIGHTS
+
+
 def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
     """
     Add trade_score (0-100) and tier columns.
     Uses era normalization so cross-era comparisons are fair.
     """
-    df = df.copy()
+    df = add_efficiency_metrics(df.copy())
+    model_profile, selected_weights = _trade_model_weights(df)
 
     # only use weights for stats that exist in this dataframe
     available_weights = {
         stat: weight
-        for stat, weight in STAT_WEIGHTS.items()
+        for stat, weight in selected_weights.items()
         if stat in df.columns
     }
 
@@ -378,20 +477,39 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
         # contributes 0.9 * 0.12 = 0.108 to their total score
         stat_scores[stat] = era_normalized * weight
 
-    # sum across columns (axis=1 = sum each row across all stat columns)
     df["performance_score"] = stat_scores.sum(axis=1)
 
-    # age and durability multipliers
-    df["age_factor"] = df["AGE"].apply(_age_factor) if "AGE" in df.columns else 1.0
-    df["durability_factor"] = df["GP"].apply(_durability_factor) if "GP" in df.columns else 1.0
+    # age and durability now depend on performance_score (superstar floor)
+    # .apply(lambda row: ..., axis=1) runs per ROW so both AGE and
+    # performance_score from the SAME row are available together
+    if "AGE" in df.columns:
+        df["age_factor"] = df.apply(
+            lambda row: _age_factor(row["AGE"], row["performance_score"]),
+            axis=1
+        )
+    else:
+        df["age_factor"] = 1.0
+
+    if "GP" in df.columns:
+        df["durability_factor"] = df.apply(
+            lambda row: _durability_factor(row["GP"], row["performance_score"]),
+            axis=1
+        )
+    else:
+        df["durability_factor"] = 1.0
+
+    # scarcity bonus — separate multiplier for irreplaceable talent
+    df["scarcity_bonus"] = df["performance_score"].apply(_scarcity_bonus)
 
     # final score 0-100
     df["trade_score"] = (
         df["performance_score"]
         * df["age_factor"]
         * df["durability_factor"]
+        * df["scarcity_bonus"]
         * 100
     ).clip(0, 100).round(1)
+    df["model_profile"] = model_profile
 
     df["tier"] = df["trade_score"].apply(_assign_tier)
 
@@ -426,7 +544,7 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
 
 
     # drop intermediate columns
-    df = df.drop(columns=["performance_score", "age_factor", "durability_factor"])
+    df = df.drop(columns=["performance_score", "age_factor", "durability_factor", "scarcity_bonus"])
 
     return df
 
@@ -466,13 +584,16 @@ def trade_value_rankings(
         "FG_PCT",       # FG%
         "TS_PCT",       # True shooting %
         "USG_PCT",      # Usage rate
-        "PLUS_MINUS",   # +/-
+        "NET_RATING",   # preferred impact metric when available
+        "PLUS_MINUS_PER_GAME",  # fallback impact metric
+        "PIE",
 
         # model output
         "stars",          # visual rating
         "trade_score",    # numeric score behind stars
         "upside_score",   # future value
         "combined_value", # blended score
+        "model_profile",
         "pick_value",     # what they'd cost in a trade
         "tier",
     ] if c in df.columns]
@@ -498,11 +619,29 @@ def format_trade_value_prompt(player_row: dict) -> str:
     reb        = player_row.get("REB", 0)
     ast        = player_row.get("AST", 0)
     ts_pct     = player_row.get("TS_PCT", 0)
-    net_rating = player_row.get("NET_RATING", "N/A")
+    net_rating = player_row.get("NET_RATING")
+    plus_minus = player_row.get("PLUS_MINUS_PER_GAME")
     usg_pct    = player_row.get("USG_PCT", "N/A")
-    pie        = player_row.get("PIE", "N/A")
+    pie        = player_row.get("PIE")
+    model_profile = player_row.get("model_profile", "traditional_plus_minus")
     progression_bonus = player_row.get("progression_bonus", 0)
     season     = player_row.get("SEASON", "Unknown")
+
+    if pd.notna(net_rating):
+        impact_line = f"{float(net_rating):.1f} NET_RATING"
+        impact_instruction = "reference NET_RATING and efficiency"
+    elif pd.notna(plus_minus):
+        impact_line = f"{float(plus_minus):.1f} PLUS_MINUS per game"
+        impact_instruction = (
+            "reference PLUS_MINUS as a noisy team-impact proxy and efficiency; "
+            "do not claim NET_RATING is available"
+        )
+    else:
+        impact_line = "No team-impact metric available"
+        impact_instruction = "explain that team-impact data is unavailable"
+
+    if pd.notna(pie):
+        impact_line += f", {pie} PIE"
 
     return f"""You are an NBA front office analyst evaluating trade value.
 
@@ -513,10 +652,11 @@ Age: {age} | Games Played: {gp}
 
 Counting stats: {pts} PPG, {reb} RPG, {ast} APG
 Efficiency: {ts_pct:.1%} True Shooting, {usg_pct} Usage Rate
-Team impact: {net_rating} NET_RATING, {pie} PIE
+Team impact: {impact_line}
+Scoring model: {model_profile}
 
 In 3-4 sentences:
-1. Explain why this player has this trade value tier — reference NET_RATING and efficiency, not just counting stats
+1. Explain why this player has this trade value tier - {impact_instruction}, not just counting stats
 2. What they offer a team acquiring them
 3. What type of team should target them and why
 
