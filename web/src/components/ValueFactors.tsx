@@ -6,7 +6,7 @@ export default function ValueFactors({ row }: { row: SeasonRow }) {
   const contractNote =
     row.salary == null || row.salary_share == null || row.fair_salary_share == null
       ? "no salary data"
-      : `$${(row.salary / 1e6).toFixed(1)}M · paid ${Math.round(row.salary_share * 100)}% of a payroll, worth ${Math.round(row.fair_salary_share * 100)}%`;
+      : `$${(row.salary / 1e6).toFixed(1)}M · paid ${Math.round(row.salary_share * 100)}%, worth ${Math.round(row.fair_salary_share * 100)}%`;
   const items: { label: string; factor: number | null; note: string; wide?: boolean }[] = [
     { label: "Age", factor: row.age_factor, note: row.age == null ? "" : `${row.age} years old` },
     { label: "Availability", factor: row.durability_factor, note: avail == null ? "" : `${avail}% of games, last 3 seasons` },
@@ -20,7 +20,7 @@ export default function ValueFactors({ row }: { row: SeasonRow }) {
       factor: row.pedigree_factor,
       note: row.draft_pick == null ? "undrafted / no data" : `#${row.draft_pick} pick`,
     },
-    { label: "Prestige", factor: row.prestige_factor, note: row.prestige_factor > 1 ? "recent All-NBA / MVP votes" : "no recent All-NBA or MVP votes" },
+    { label: "Prestige", factor: row.prestige_factor, note: row.prestige_factor > 1 ? "All-NBA / MVP votes" : "no recent honors" },
     { label: "Contract", factor: row.contract_factor, note: contractNote },
   ];
   return (
