@@ -1,102 +1,87 @@
 import Link from "next/link";
-import { api } from "@/lib/api";
-import { tierStyle } from "@/lib/teams";
-import { RankList, Spotlight } from "@/components/Leaderboard";
+import { ArrowUpRight } from "lucide-react";
+import { api, fmt, splitName } from "@/lib/api";
+import { team, tierStyle } from "@/lib/teams";
+import CoverHero from "@/components/CoverHero";
+import Stars from "@/components/Stars";
 import ApiDown from "@/components/ApiDown";
 
-export default async function Home({ searchParams }: PageProps<"/">) {
-  const sp = await searchParams;
-  const tier = typeof sp.tier === "string" ? sp.tier : undefined;
-
-  let meta, board;
+export default async function Home() {
+  let leaders;
   try {
-    meta = await api.meta();
-    const season = typeof sp.season === "string" && meta.seasons.includes(sp.season) ? sp.season : meta.latest_season;
-    board = await api.leaderboard(season, tier, 50);
+    leaders = await api.seasonLeaders();
   } catch {
     return <ApiDown />;
   }
-
-  const season = board.season;
-  const players = board.players;
-  const top = tier ? [] : players.slice(0, 3);
-  const rest = tier ? players : players.slice(3);
-  const recent = [...meta.seasons].reverse();
-
-  const href = (s: string, t?: string) => {
-    const p = new URLSearchParams({ season: s });
-    if (t) p.set("tier", t);
-    return `/?${p}`;
-  };
+  const latest = leaders[0]?.season ?? "";
 
   return (
-    <div className="mx-auto max-w-7xl px-6 pb-24">
-      <section className="pt-16 pb-12">
-        <p className="text-xs font-medium uppercase tracking-[0.25em] text-gold">{season} regular season</p>
-        <h1 className="mt-4 font-display text-6xl font-extrabold uppercase leading-[0.88] tracking-tight md:text-8xl">
-          Trade value
-          <br />
-          <span className="text-white/35">board</span>
-        </h1>
-        <p className="mt-6 max-w-xl text-base text-muted">
-          Every player rated by the Analytics Lab model: stars first, then the numbers, then comparable trades.
-        </p>
+    <div className="pb-24">
+      <CoverHero latestSeason={latest} />
+
+      <section className="mx-auto max-w-7xl px-6 pt-20">
+        <div className="mb-10 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.25em] text-dim">{leaders.length} seasons</p>
+            <h2 className="mt-2 font-display text-5xl font-extrabold uppercase tracking-tight">Season by season</h2>
+            <p className="mt-3 max-w-xl text-muted">
+              The most valuable trade asset of every season. Pick a year to see its full ranked board.
+            </p>
+          </div>
+        </div>
+
+        <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {leaders.map((p) => {
+            const t = team(p.team);
+            const ts = tierStyle(p.tier);
+            const { first, last } = splitName(p.name);
+            return (
+              <li key={p.season}>
+                <Link
+                  href={`/board?season=${p.season}`}
+                  className="group relative block overflow-hidden rounded-2xl border border-line bg-surface/70 p-5 transition hover:-translate-y-0.5 hover:border-line-strong"
+                >
+                  <span className="absolute inset-y-0 left-0 w-1" style={{ background: t.accent }} aria-hidden />
+                  <div className="flex items-baseline justify-between">
+                    <span className="font-display text-3xl font-extrabold tabular">{p.season}</span>
+                    <ArrowUpRight
+                      className="h-4 w-4 text-dim transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-ink"
+                      aria-hidden
+                    />
+                  </div>
+                  <p className="mt-4 text-xs text-dim">#1 · {t.city} {t.name}</p>
+                  <p className="truncate text-sm text-muted">{first}</p>
+                  <p className="truncate font-display text-2xl font-bold uppercase leading-none">{last}</p>
+                  <div className="mt-4 flex items-center justify-between">
+                    <Stars count={p.stars} size="sm" foil={p.tier === "Superstar"} />
+                    <span className="text-xs tabular" style={{ color: ts.color }}>
+                      {fmt.num(p.trade_score)}
+                    </span>
+                  </div>
+                  <p className="mt-3 text-[11px] text-dim">{p.player_count} players ranked</p>
+                </Link>
+              </li>
+            );
+          })}
+        </ol>
       </section>
 
-      <nav aria-label="Season" className="-mx-6 mb-6 overflow-x-auto px-6 [scrollbar-width:none]">
-        <div className="flex gap-2">
-          {recent.map((s) => (
-            <Link
-              key={s}
-              href={href(s, tier)}
-              className={`shrink-0 rounded-full px-4 py-2 text-sm tabular transition ${
-                s === season ? "bg-gold font-semibold text-bg" : "border border-line text-muted hover:border-line-strong hover:text-ink"
-              }`}
-            >
-              {s}
-            </Link>
+      <section className="mx-auto max-w-7xl px-6 pt-24">
+        <h2 className="font-display text-5xl font-extrabold uppercase tracking-tight">How a value is built</h2>
+        <div className="mt-10 grid gap-5 md:grid-cols-3">
+          {[
+            ["01", "Production vs. the league", "Scoring, playmaking, efficiency and impact, measured against everyone in the same season so eras compare fairly."],
+            ["02", "Age and trajectory", "Young players who are still improving get an upside bump; the score reflects what you'd be buying, not just last year."],
+            ["03", "Checked against real deals", "Each player is matched to the most similar players who were actually traded, and what those trades cost."],
+          ].map(([n, title, body]) => (
+            <div key={n} className="rounded-3xl border border-line bg-surface/70 p-7">
+              <span className="font-display text-5xl font-extrabold text-[#F07A1A]/80">{n}</span>
+              <h3 className="mt-4 font-display text-2xl font-bold uppercase">{title}</h3>
+              <p className="mt-2 text-muted">{body}</p>
+            </div>
           ))}
         </div>
-      </nav>
-
-      <nav aria-label="Tier" className="mb-12 flex flex-wrap gap-2">
-        <Link
-          href={href(season)}
-          className={`rounded-full px-4 py-1.5 text-xs transition ${!tier ? "bg-white/10 text-ink" : "text-muted hover:text-ink"}`}
-        >
-          All tiers
-        </Link>
-        {meta.tiers.map((t) => {
-          const c = tierStyle(t).color;
-          const on = t === tier;
-          return (
-            <Link
-              key={t}
-              href={href(season, t)}
-              className="flex items-center gap-2 rounded-full px-4 py-1.5 text-xs transition hover:bg-white/5"
-              style={on ? { background: `${c}22`, color: c } : { color: "var(--muted)" }}
-            >
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: c }} aria-hidden />
-              {t}
-            </Link>
-          );
-        })}
-      </nav>
-
-      {players.length === 0 ? (
-        <p className="rounded-3xl border border-line p-10 text-center text-muted">
-          No {tier} players with 20+ games in {season}.
-        </p>
-      ) : (
-        <>
-          {top.length > 0 && (
-            <section className="mb-12">
-              <Spotlight players={top} />
-            </section>
-          )}
-          <RankList players={rest} startRank={top.length + 1} />
-        </>
-      )}
+      </section>
     </div>
   );
 }

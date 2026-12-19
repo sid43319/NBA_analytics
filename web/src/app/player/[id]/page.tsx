@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { api, fmt, type ComparablesResponse, type PlayerDetail } from "@/lib/api";
+import { api, fmt, type Awards, type ComparablesResponse, type PlayerDetail } from "@/lib/api";
 import { getPlayerPhoto } from "@/lib/wiki";
 import { team, tierStyle } from "@/lib/teams";
 import PlayerHero from "@/components/PlayerHero";
@@ -8,15 +8,17 @@ import StatStrip from "@/components/StatStrip";
 import TrendChart from "@/components/TrendChart";
 import Comparables from "@/components/Comparables";
 import AISummary from "@/components/AISummary";
+import TrophyCase from "@/components/TrophyCase";
+import { shortAward } from "@/lib/awards";
 import ApiDown from "@/components/ApiDown";
 
 export async function generateMetadata({ params }: PageProps<"/player/[id]">) {
   const { id } = await params;
   try {
     const p = await api.player(Number(id));
-    return { title: `${p.name} · NBA Analytics Lab` };
+    return { title: `${p.name} · NBA Value Calculator` };
   } catch {
-    return { title: "Player · NBA Analytics Lab" };
+    return { title: "Player · NBA Value Calculator" };
   }
 }
 
@@ -49,17 +51,27 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
   const t = team(row.team);
   const ts = tierStyle(row.tier);
 
-  const [comps, photo] = await Promise.all([
+  const [comps, photo, awards] = await Promise.all([
     api.comparables(playerId, row.season, 6).catch((): ComparablesResponse | null => null),
     getPlayerPhoto(player.name),
+    api.awards(playerId).catch((): Awards | null => null),
   ]);
+  const byseason = awards?.available ? awards.by_season : {};
 
   const net = row.net_rating;
   const netRounded = net == null ? null : Number(net.toFixed(1));
 
   return (
     <div className="pb-24">
-      <PlayerHero row={row} seasons={seasons} photo={photo} />
+      <PlayerHero
+        row={row}
+        seasons={seasons}
+        photo={photo}
+        seasonAwards={byseason[row.season] ?? []}
+        awardSeasons={Object.keys(byseason).filter((s) =>
+          byseason[s].some((a) => a === "NBA Champion" || a === "MVP" || a === "Finals MVP")
+        )}
+      />
 
       <div className="mx-auto max-w-7xl px-6">
         <section className="py-14">
@@ -129,14 +141,21 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
           </section>
         )}
 
+        {awards?.available && (
+          <section className="pt-20">
+            <SectionTitle kicker="Official NBA.com awards" title="Trophy case" />
+            <TrophyCase awards={awards} onSeason={row.season} />
+          </section>
+        )}
+
         <section className="pt-20">
           <SectionTitle kicker="Career" title="Season by season" />
           <div className="overflow-x-auto rounded-3xl border border-line">
-            <table className="w-full min-w-[900px] text-sm tabular">
+            <table className="w-full min-w-[1200px] whitespace-nowrap text-sm tabular">
               <thead>
                 <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-dim">
-                  {["Season", "Team", "Age", "GP", "MIN", "PTS", "REB", "AST", "STL", "BLK", "FG%", "3P%", "TS%", "NET", "Rating", "Score"].map((h) => (
-                    <th key={h} className={`px-4 py-3 font-medium ${h === "Season" || h === "Team" || h === "Rating" ? "" : "text-right"}`}>
+                  {["Season", "Team", "Age", "GP", "MIN", "PTS", "REB", "AST", "STL", "BLK", "FG%", "3P%", "TS%", "NET", "Rating", "Score", "Awards"].map((h) => (
+                    <th key={h} className={`px-4 py-3 font-medium ${h === "Season" || h === "Team" || h === "Rating" || h === "Awards" ? "" : "text-right"}`}>
                       {h}
                     </th>
                   ))}
@@ -171,6 +190,9 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
                       <td className="px-4 py-3 text-gold">{"★".repeat(s.stars)}<span className="text-white/10">{"★".repeat(5 - s.stars)}</span></td>
                       <td className="px-4 py-3 text-right font-semibold" style={{ color: tierStyle(s.tier).color }}>
                         {fmt.num(s.trade_score)}
+                      </td>
+                      <td className="min-w-[220px] whitespace-normal px-4 py-3 text-xs text-muted">
+                        {(byseason[s.season] ?? []).map(shortAward).join(" · ") || <span className="text-dim">—</span>}
                       </td>
                     </tr>
                   );

@@ -72,6 +72,17 @@ export type ComparablesResponse = {
   prompt: string;
 };
 
+export type CareerAward = { label: string; count: number; seasons: string[]; headline: boolean };
+
+export type Awards = {
+  available: boolean;
+  by_season: Record<string, string[]>;
+  career: CareerAward[];
+  minor: { label: string; count: number }[];
+};
+
+export type Summary = { career: string; season: string; trade_value: string; model: string };
+
 export type Meta = {
   seasons: string[];
   latest_season: string;
@@ -91,6 +102,7 @@ async function get<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   meta: () => get<Meta>("/api/meta"),
+  seasonLeaders: () => get<(SeasonRow & { player_count: number })[]>("/api/season-leaders"),
   leaderboard: (season?: string, tier?: string, limit = 50) => {
     const p = new URLSearchParams({ limit: String(limit) });
     if (season) p.set("season", season);
@@ -100,6 +112,7 @@ export const api = {
   search: (q: string, limit = 8, signal?: AbortSignal) =>
     get<SeasonRow[]>(`/api/players?q=${encodeURIComponent(q)}&limit=${limit}`, { signal }),
   player: (id: number) => get<PlayerDetail>(`/api/players/${id}`),
+  awards: (id: number) => get<Awards>(`/api/players/${id}/awards`),
   comparables: (id: number, season: string, n = 5) =>
     get<ComparablesResponse>(`/api/players/${id}/comparables?season=${encodeURIComponent(season)}&n=${n}`),
 };

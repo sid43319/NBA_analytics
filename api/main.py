@@ -32,6 +32,7 @@ load_dotenv(PROJECT_ROOT / ".env")  # GROQ_API_KEY, same file the Streamlit app 
 GROQ_MODEL = "openai/gpt-oss-120b"
 
 import analyze  # noqa: E402
+from api import awards as awards_mod  # noqa: E402
 import trades  # noqa: E402
 
 CACHE_DIR = PROJECT_ROOT / "api" / ".cache"
@@ -227,6 +228,22 @@ def leaderboard(
     return {"season": season, "players": [_row(r) for _, r in df.iterrows()]}
 
 
+@app.get("/api/season-leaders")
+def season_leaders(min_gp: int = Query(20, ge=0, le=82)):
+    """The top player by trade score in every season, newest first."""
+    df = get_scored()
+    df = df[df["GP"] >= min_gp]
+    top = df.sort_values("trade_score", ascending=False).groupby("SEASON", observed=True).head(1)
+    top = top.sort_values("SEASON", ascending=False)
+    counts = df.groupby("SEASON", observed=True)["PLAYER_ID"].count()
+    out = []
+    for _, r in top.iterrows():
+        item = _row(r)
+        item["player_count"] = int(counts.get(r["SEASON"], 0))
+        out.append(item)
+    return out
+
+
 @app.get("/api/players/{player_id}/comparables")
 def comparables(player_id: int, season: str | None = None, n: int = Query(5, ge=1, le=15)):
     """Similar historical trades, using trades.get_trade_evaluation unchanged."""
@@ -267,10 +284,34 @@ def _evaluation(player_id: int, season: str | None, n: int) -> dict:
     }
 
 
+# ── Awards ────────────────────────────────────────────────────────────────────
+
+
+@app.get("/api/players/{player_id}/awards")
+def player_awards(player_id: int):
+    _player_rows(player_id)  # 404 for unknown players
+    return awards_mod.get_awards(player_id)
+
+
 # ── AI summary ────────────────────────────────────────────────────────────────
-# Sends the prompt your model already builds (trades.format_comparables_prompt,
-# via get_trade_evaluation) to Groq. Results are cached on disk per player and
-# season, so each summary uses the free quota once.
+# The page asks for this automatically on load. It gives Groq the player's
+# career line from the dataset, official awards, the model's verdict for the
+# selected season, and the comparable trades from trades.get_trade_evaluation.
+# Results are cached on disk per player and season, so each one uses the free
+# quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
+
+SUMMARY_VERSION = "v2"
+
+SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
+Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
+If the contract is relevant, say it isn't in the data rather than guessing.
+
+Return a JSON object with exactly these string fields:
+- "career": 2-3 sentences on who this player is across his career: role, arc, and the accomplishments listed.
+- "season": 2-3 sentences on the selected season: production, the model's tier and score, and any awards that season.
+- "trade_value": 3-4 sentences on what he would realistically cost, grounded in the comparable trades
+  (name them), what pushes the price up or down, and one risk for the acquiring team.
+Plain sentences, no markdown, no bullet points."""
 
 
 def _load_summaries() -> dict:
@@ -282,21 +323,63 @@ def _load_summaries() -> dict:
     return {}
 
 
+def _summary_prompt(player_id: int, season: str) -> str:
+    rows = _player_rows(player_id)
+    evaluation = _evaluation(player_id, season, 5)
+    p = evaluation["player"]
+    awards = awards_mod.get_awards(player_id)
+
+    career_lines = [
+        f"{r['SEASON']} {r['TEAM_ABBREVIATION']} age {_clean(r['AGE'])}: "
+        f"{r['PTS']:.1f} pts / {r['REB']:.1f} reb / {r['AST']:.1f} ast, "
+        f"TS {r['TS_PCT']:.3f}, net rating {r['NET_RATING']:+.1f}, "
+        f"trade score {r['trade_score']:.1f} ({r['tier']})"
+        for _, r in rows.iterrows()
+    ]
+    season_awards = awards.get("by_season", {}).get(season, [])
+
+    comp_lines = []
+    for c in evaluation["comparables"]:
+        picks = f"{c.get('first_round_picks') or 0} firsts, {c.get('second_round_picks') or 0} seconds"
+        comp_lines.append(
+            f"- {c['main_player']} ({c['season']}, age {c.get('player_age')}, {c['from_team']} to {c['to_team']}): "
+            f"{c.get('pts')} pts / {c.get('reb')} reb / {c.get('ast')} ast, net {c.get('net_rating')}. "
+            f"Paid: {picks}; players: {c.get('notable_players_paid') or 'none'}. {c.get('context') or ''}"
+        )
+
+    return f"""{SUMMARY_INSTRUCTIONS}
+
+PLAYER: {p['name']}
+SELECTED SEASON: {season} ({p['team']}, age {p['age']})
+
+CAREER IN THE DATASET (regular season, per game):
+{chr(10).join(career_lines)}
+
+OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}
+AWARDS IN {season}: {', '.join(season_awards) if season_awards else 'none'}
+
+MODEL VERDICT FOR {season}: tier {p['tier']}, trade score {p['trade_score']}/100,
+upside {p['upside_score']}/100, estimated price: {p['pick_value']}
+
+MOST SIMILAR HISTORICAL TRADES (from the similarity model):
+{chr(10).join(comp_lines)}"""
+
+
 @app.get("/api/players/{player_id}/summary")
 def get_summary(player_id: int, season: str):
     """Return a cached summary, or null if none has been generated yet."""
-    return {"summary": _load_summaries().get(f"{player_id}:{season}")}
+    return {"summary": _load_summaries().get(f"{SUMMARY_VERSION}:{player_id}:{season}")}
 
 
 @app.post("/api/players/{player_id}/summary")
 def create_summary(player_id: int, season: str, refresh: bool = False):
-    key = f"{player_id}:{season}"
+    key = f"{SUMMARY_VERSION}:{player_id}:{season}"
     if not refresh:
         cached = _load_summaries().get(key)
         if cached:
             return {"summary": cached}
 
-    evaluation = _evaluation(player_id, season, 5)
+    prompt = _summary_prompt(player_id, season)
 
     from groq import APIConnectionError, APIStatusError, Groq
 
@@ -305,7 +388,8 @@ def create_summary(player_id: int, season: str, refresh: bool = False):
             model=GROQ_MODEL,
             reasoning_effort="medium",
             max_completion_tokens=4000,  # room for reasoning plus the answer
-            messages=[{"role": "user", "content": evaluation["prompt"]}],
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
         )
     except APIStatusError as e:
         if e.status_code == 429:
@@ -316,11 +400,16 @@ def create_summary(player_id: int, season: str, refresh: bool = False):
     except APIConnectionError:
         raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
 
-    text = (response.choices[0].message.content or "").strip()
-    if not text:
+    raw = (response.choices[0].message.content or "").strip()
+    try:
+        parsed = json.loads(raw)
+        sections = {k: str(parsed.get(k, "")).strip() for k in ("career", "season", "trade_value")}
+    except json.JSONDecodeError:
+        sections = {"career": "", "season": "", "trade_value": raw}
+    if not any(sections.values()):
         raise HTTPException(502, "The model returned an empty answer. Try regenerating.")
 
-    summary = {"text": text, "model": GROQ_MODEL}
+    summary = {**sections, "model": GROQ_MODEL}
     with _summary_lock:
         data = _load_summaries()
         data[key] = summary

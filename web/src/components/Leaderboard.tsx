@@ -1,18 +1,21 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { motion } from "motion/react";
 import { fmt, splitName, type SeasonRow } from "@/lib/api";
 import { team, tierStyle } from "@/lib/teams";
+import type { PlayerPhoto } from "@/lib/wiki";
 import Stars from "./Stars";
 
-export function Spotlight({ players }: { players: SeasonRow[] }) {
+export function Spotlight({ players, photos = [] }: { players: SeasonRow[]; photos?: (PlayerPhoto | null)[] }) {
   return (
     <div className="grid gap-5 md:grid-cols-3">
       {players.map((p, i) => {
         const t = team(p.team);
         const { first, last } = splitName(p.name);
         const ts = tierStyle(p.tier);
+        const photo = photos[i];
         return (
           <motion.div
             key={p.player_id}
@@ -23,16 +26,45 @@ export function Spotlight({ players }: { players: SeasonRow[] }) {
           >
             <Link
               href={`/player/${p.player_id}?season=${p.season}`}
-              className="group relative block h-full overflow-hidden rounded-3xl p-7 ring-1 ring-white/10"
-              style={{ background: `linear-gradient(145deg, ${t.base} 0%, ${t.base} 45%, #06080d 130%)` }}
+              className="group relative flex h-full flex-col overflow-hidden rounded-3xl ring-1 ring-white/10"
+              style={{ background: `linear-gradient(170deg, ${t.base} 0%, ${t.base} 55%, #06080d 140%)` }}
             >
-              <span
-                className="pointer-events-none absolute -right-3 -top-8 font-display text-[10rem] font-extrabold leading-none text-white/[0.07] tabular"
-                aria-hidden
-              >
-                {i + 1}
-              </span>
+              <div className="relative h-56 overflow-hidden">
+                {photo ? (
+                  <Image
+                    src={photo.src}
+                    alt={p.name}
+                    fill
+                    sizes="(min-width: 768px) 33vw, 100vw"
+                    unoptimized
+                    className="object-cover object-[50%_18%] transition duration-700 group-hover:scale-105"
+                  />
+                ) : (
+                  <div className="grid h-full place-items-center" style={{ background: `${t.accent}22` }}>
+                    <span className="font-display text-8xl font-extrabold uppercase" style={{ color: t.accent }}>
+                      {(first[0] ?? "") + last[0]}
+                    </span>
+                  </div>
+                )}
+                <div
+                  className="absolute inset-0"
+                  style={{ background: `linear-gradient(to top, ${t.base} 2%, ${t.base}00 60%)` }}
+                  aria-hidden
+                />
+                <span
+                  className="absolute left-5 top-3 font-display text-7xl font-extrabold leading-none text-white drop-shadow-[0_4px_12px_rgba(0,0,0,0.6)] tabular"
+                  aria-hidden
+                >
+                  {i + 1}
+                </span>
+                {photo && (
+                  <span className="absolute bottom-2 right-3 max-w-[70%] truncate text-[9px] text-white/50">
+                    {photo.author} · {photo.license}
+                  </span>
+                )}
+              </div>
               <span className="absolute inset-x-0 top-0 h-1" style={{ background: t.accent }} aria-hidden />
+              <div className="flex flex-1 flex-col px-7 pb-7 pt-2">
               <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/60">
                 {t.city} {t.name}
               </p>
@@ -44,13 +76,13 @@ export function Spotlight({ players }: { players: SeasonRow[] }) {
               >
                 {last}
               </p>
-              <div className="mt-6 flex items-center justify-between">
+              <div className="mb-6 mt-5 flex items-center justify-between">
                 <Stars count={p.stars} size="md" foil={p.tier === "Superstar"} />
                 <span className="text-xs font-medium" style={{ color: ts.color }}>
                   {p.tier}
                 </span>
               </div>
-              <div className="mt-6 grid grid-cols-3 gap-3 border-t border-white/10 pt-5">
+              <div className="mt-auto grid grid-cols-3 gap-3 border-t border-white/10 pt-5">
                 {[
                   ["PPG", fmt.num(p.pts)],
                   ["RPG", fmt.num(p.reb)],
@@ -61,6 +93,7 @@ export function Spotlight({ players }: { players: SeasonRow[] }) {
                     <p className="font-display text-3xl font-bold tabular">{v}</p>
                   </div>
                 ))}
+              </div>
               </div>
             </Link>
           </motion.div>

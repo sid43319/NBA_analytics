@@ -12,11 +12,13 @@ type Props = {
   row: SeasonRow;
   seasons: SeasonRow[];
   photo: PlayerPhoto | null;
+  seasonAwards?: string[];
+  awardSeasons?: string[];
 };
 
 const ease = [0.22, 1, 0.36, 1] as const;
 
-export default function PlayerHero({ row, seasons, photo }: Props) {
+export default function PlayerHero({ row, seasons, photo, seasonAwards = [], awardSeasons }: Props) {
   const t = team(row.team);
   const ts = tierStyle(row.tier);
   const { first, last } = splitName(row.name);
@@ -135,6 +137,31 @@ export default function PlayerHero({ row, seasons, photo }: Props) {
               <p className="mt-1 text-xs text-white/55 tabular">Trade score {fmt.num(row.trade_score)}</p>
             </div>
           </motion.div>
+
+          {seasonAwards.length > 0 && (
+            <motion.ul
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.45 }}
+              className="mt-6 flex flex-wrap gap-2"
+              aria-label={`${row.season} awards`}
+            >
+              {seasonAwards.map((a) => {
+                const headline = a === "NBA Champion" || a === "MVP" || a === "Finals MVP";
+                return (
+                  <li
+                    key={a}
+                    className={`rounded-full px-3 py-1 text-xs font-medium ${
+                      headline ? "bg-gold text-bg" : "bg-white/10 text-white/85 ring-1 ring-white/15"
+                    }`}
+                  >
+                    {headline ? "★ " : ""}
+                    {a}
+                  </li>
+                );
+              })}
+            </motion.ul>
+          )}
         </div>
       </div>
 
@@ -150,7 +177,10 @@ export default function PlayerHero({ row, seasons, photo }: Props) {
                 className={`relative shrink-0 px-4 pt-2 pb-3 text-center transition ${on ? "text-ink" : "text-white/45 hover:text-white/80"}`}
               >
                 <span className="block text-sm font-medium tabular">{s.season}</span>
-                <span className="block text-[10px] tracking-wider">{s.team}</span>
+                <span className="block text-[10px] tracking-wider">
+                  {s.team}
+                  {awardSeasons?.includes(s.season) && <span className="ml-1 text-gold" aria-label="title or MVP season">★</span>}
+                </span>
                 {on && (
                   <motion.span
                     layoutId="season-underline"
