@@ -88,6 +88,7 @@ export type Awards = {
 };
 
 export type Summary = { career: string; season: string; trade_value: string; model: string };
+export type CareerSummaryText = { overview: string; peak: string; model: string };
 
 export type Meta = {
   seasons: string[];

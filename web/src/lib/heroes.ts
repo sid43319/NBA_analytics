@@ -1,6 +1,7 @@
 // Landing-page cover photos, downloaded from Wikimedia Commons (see public/hero/credits.json).
 export type Hero = {
   key: string;
+  playerId: number;
   name: string;
   src: string;
   author: string;
@@ -13,6 +14,7 @@ export type Hero = {
 export const HEROES: Hero[] = [
   {
     key: "duncan",
+    playerId: 1495,
     name: "Tim Duncan",
     src: "/hero/duncan.jpg",
     author: "Keith Allison",
@@ -23,6 +25,7 @@ export const HEROES: Hero[] = [
   },
   {
     key: "shaq",
+    playerId: 406,
     name: "Shaquille O'Neal",
     src: "/hero/shaq.jpg",
     author: "Bigmoe797",
@@ -33,6 +36,7 @@ export const HEROES: Hero[] = [
   },
   {
     key: "lebron",
+    playerId: 2544,
     name: "LeBron James",
     src: "/hero/lebron.jpg",
     author: "Keith Allison",
@@ -43,6 +47,7 @@ export const HEROES: Hero[] = [
   },
   {
     key: "curry",
+    playerId: 201939,
     name: "Stephen Curry",
     src: "/hero/curry.jpg",
     author: "Keith Allison",
@@ -53,6 +58,7 @@ export const HEROES: Hero[] = [
   },
   {
     key: "durant",
+    playerId: 201142,
     name: "Kevin Durant",
     src: "/hero/durant.jpg",
     author: "Keith Allison",

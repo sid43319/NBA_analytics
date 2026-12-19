@@ -325,6 +325,37 @@ def _load_summaries() -> dict:
     return {}
 
 
+def _save_summary(key: str, summary: dict) -> None:
+    with _summary_lock:
+        data = _load_summaries()
+        data[key] = summary
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        SUMMARY_CACHE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _groq_json(prompt: str) -> str:
+    """One Groq call in JSON mode; returns the raw text. Errors become clear HTTP errors."""
+    from groq import APIConnectionError, APIStatusError, Groq
+
+    try:
+        response = Groq().chat.completions.create(
+            model=GROQ_MODEL,
+            reasoning_effort="medium",
+            max_completion_tokens=4000,  # room for reasoning plus the answer
+            response_format={"type": "json_object"},
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except APIStatusError as e:
+        if e.status_code == 429:
+            raise HTTPException(429, "Groq free-tier limit reached. Try again in a minute.")
+        if e.status_code == 401:
+            raise HTTPException(502, "Groq rejected the API key. Check GROQ_API_KEY in .env.")
+        raise HTTPException(502, f"Groq returned an error ({e.status_code}).")
+    except APIConnectionError:
+        raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
+    return (response.choices[0].message.content or "").strip()
+
+
 def _summary_prompt(player_id: int, season: str) -> str:
     rows = _player_rows(player_id)
     evaluation = _evaluation(player_id, season, 5)
@@ -383,28 +414,7 @@ def create_summary(player_id: int, season: str, refresh: bool = False):
         if cached:
             return {"summary": cached}
 
-    prompt = _summary_prompt(player_id, season)
-
-    from groq import APIConnectionError, APIStatusError, Groq
-
-    try:
-        response = Groq().chat.completions.create(
-            model=GROQ_MODEL,
-            reasoning_effort="medium",
-            max_completion_tokens=4000,  # room for reasoning plus the answer
-            response_format={"type": "json_object"},
-            messages=[{"role": "user", "content": prompt}],
-        )
-    except APIStatusError as e:
-        if e.status_code == 429:
-            raise HTTPException(429, "Groq free-tier limit reached. Try again in a minute.")
-        if e.status_code == 401:
-            raise HTTPException(502, "Groq rejected the API key. Check GROQ_API_KEY in .env.")
-        raise HTTPException(502, f"Groq returned an error ({e.status_code}).")
-    except APIConnectionError:
-        raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
-
-    raw = (response.choices[0].message.content or "").strip()
+    raw = _groq_json(_summary_prompt(player_id, season))
     try:
         parsed = json.loads(raw)
         sections = {k: str(parsed.get(k, "")).strip() for k in ("career", "season", "trade_value")}
@@ -414,9 +424,64 @@ def create_summary(player_id: int, season: str, refresh: bool = False):
         raise HTTPException(502, "The model returned an empty answer. Try regenerating.")
 
     summary = {**sections, "model": GROQ_MODEL}
-    with _summary_lock:
-        data = _load_summaries()
-        data[key] = summary
-        CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        SUMMARY_CACHE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    _save_summary(key, summary)
+    return {"summary": summary}
+
+
+# ── Career overview summary ───────────────────────────────────────────────────
+# The player overview page: who he is across the whole career. No trade talk.
+
+CAREER_SUMMARY_VERSION = "c2"
+
+CAREER_INSTRUCTIONS = """You write the career overview on an NBA player's profile page.
+Use only the facts below. Do not invent awards, injuries, contracts, teams, or stats.
+Do not discuss trade value or what he would cost.
+Only credit an award or championship to a season if it appears on that season's line below; count titles and honors exactly as listed.
+
+Return a JSON object with exactly these string fields:
+- "overview": 3-4 sentences on who this player is: position/role as the stats suggest it, how his career arc went, and what he is known for.
+- "peak": 2-3 sentences on his best stretch, naming the seasons, his production then, and the honors from those years.
+Plain sentences, no markdown, no bullet points."""
+
+
+def _career_prompt(player_id: int) -> str:
+    rows = _player_rows(player_id)
+    name = str(rows["PLAYER_NAME"].iloc[-1])
+    awards = awards_mod.get_awards(player_id)
+    lines = [
+        f"{r['SEASON']} {r['TEAM_ABBREVIATION']} age {_clean(r['AGE'])}, {int(r['GP'])} games: "
+        f"{r['PTS']:.1f} pts / {r['REB']:.1f} reb / {r['AST']:.1f} ast, TS {r['TS_PCT']:.3f}, "
+        f"production {r['production_score']:.1f}/100 ({r['tier']})"
+        f"{'; awards: ' + ', '.join(awards['by_season'][r['SEASON']]) if r['SEASON'] in awards.get('by_season', {}) else ''}"
+        for _, r in rows.iterrows()
+    ]
+    return f"""{CAREER_INSTRUCTIONS}
+
+PLAYER: {name}
+
+SEASONS IN THE DATASET (regular season, per game; production is relative to that season's league):
+{chr(10).join(lines)}
+
+OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}"""
+
+
+@app.post("/api/players/{player_id}/career-summary")
+def create_career_summary(player_id: int, refresh: bool = False):
+    key = f"{CAREER_SUMMARY_VERSION}:{player_id}"
+    if not refresh:
+        cached = _load_summaries().get(key)
+        if cached:
+            return {"summary": cached}
+
+    raw = _groq_json(_career_prompt(player_id))
+    try:
+        parsed = json.loads(raw)
+        sections = {k: str(parsed.get(k, "")).strip() for k in ("overview", "peak")}
+    except json.JSONDecodeError:
+        sections = {"overview": raw, "peak": ""}
+    if not any(sections.values()):
+        raise HTTPException(502, "The model returned an empty answer. Try regenerating.")
+
+    summary = {**sections, "model": GROQ_MODEL}
+    _save_summary(key, summary)
     return {"summary": summary}

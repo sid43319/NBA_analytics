@@ -1,17 +1,14 @@
-import Link from "next/link";
-import { notFound } from "next/navigation";
-import { api, fmt, type Awards, type ComparablesResponse, type PlayerDetail } from "@/lib/api";
+import { notFound, redirect } from "next/navigation";
+import { api, type Awards, type PlayerDetail, type SeasonRow } from "@/lib/api";
 import { getPlayerPhoto } from "@/lib/wiki";
-import { team, tierStyle } from "@/lib/teams";
-import PlayerHero from "@/components/PlayerHero";
+import { team } from "@/lib/teams";
+import OverviewHero from "@/components/OverviewHero";
 import StatStrip from "@/components/StatStrip";
 import TrendChart from "@/components/TrendChart";
-import Comparables from "@/components/Comparables";
-import AISummary from "@/components/AISummary";
+import CareerSummary from "@/components/CareerSummary";
 import TrophyCase from "@/components/TrophyCase";
-import { shortAward } from "@/lib/awards";
+import SeasonDirectory from "@/components/SeasonDirectory";
 import ApiDown from "@/components/ApiDown";
-import ValueFactors from "@/components/ValueFactors";
 
 export async function generateMetadata({ params }: PageProps<"/player/[id]">) {
   const { id } = await params;
@@ -32,11 +29,28 @@ function SectionTitle({ kicker, title }: { kicker: string; title: string }) {
   );
 }
 
-export default async function PlayerPage({ params, searchParams }: PageProps<"/player/[id]">) {
+// Games-weighted career average of a per-game stat.
+function careerAvg(seasons: SeasonRow[], pick: (s: SeasonRow) => number | null): number | null {
+  let total = 0;
+  let games = 0;
+  for (const s of seasons) {
+    const v = pick(s);
+    if (v == null || s.gp == null) continue;
+    total += v * s.gp;
+    games += s.gp;
+  }
+  return games ? total / games : null;
+}
+
+// Career profile: the story, career numbers and a directory of seasons. No trade value here.
+export default async function PlayerOverviewPage({ params, searchParams }: PageProps<"/player/[id]">) {
   const { id } = await params;
   const sp = await searchParams;
   const playerId = Number(id);
   if (!Number.isInteger(playerId)) notFound();
+
+  // old links: /player/123?season=2002-03
+  if (typeof sp.season === "string") redirect(`/player/${playerId}/${sp.season}`);
 
   let player: PlayerDetail;
   try {
@@ -47,156 +61,62 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
   }
 
   const seasons = player.seasons;
-  const requested = typeof sp.season === "string" ? sp.season : undefined;
-  const row = seasons.find((s) => s.season === requested) ?? seasons[seasons.length - 1];
-  const t = team(row.team);
-  const ts = tierStyle(row.tier);
+  const real = seasons.filter((s) => (s.gp ?? 0) >= 20);
+  const pool = real.length ? real : seasons;
+  const peak = pool.reduce((best, s) => ((s.production_score ?? 0) > (best.production_score ?? 0) ? s : best));
 
-  const [comps, photo, awards] = await Promise.all([
-    api.comparables(playerId, row.season, 6).catch((): ComparablesResponse | null => null),
+  const [photo, awards] = await Promise.all([
     getPlayerPhoto(player.name),
     api.awards(playerId).catch((): Awards | null => null),
   ]);
   const byseason = awards?.available ? awards.by_season : {};
+  const headline = awards?.available ? awards.career.filter((a) => a.headline) : [];
 
-  const net = row.net_rating;
-  const netRounded = net == null ? null : Number(net.toFixed(1));
+  const games = seasons.reduce((n, s) => n + (s.gp ?? 0), 0);
+  const allStarSeasons = seasons.filter((s) => s.tier === "Superstar" || s.tier === "All-Star").length;
 
   return (
     <div className="pb-24">
-      <PlayerHero
-        row={row}
-        seasons={seasons}
-        photo={photo}
-        seasonAwards={byseason[row.season] ?? []}
-        awardSeasons={Object.keys(byseason).filter((s) =>
-          byseason[s].some((a) => a === "NBA Champion" || a === "MVP" || a === "Finals MVP")
-        )}
-      />
+      <OverviewHero name={player.name} seasons={seasons} peak={peak} photo={photo} headlineAwards={headline} />
 
       <div className="mx-auto max-w-7xl px-6">
         <section className="py-14">
           <StatStrip
-            key={row.season}
             stats={[
-              { label: "PPG", value: row.pts },
-              { label: "RPG", value: row.reb },
-              { label: "APG", value: row.ast },
-              { label: "TS%", value: row.ts_pct == null ? null : row.ts_pct * 100 },
-              {
-                label: "Net rtg",
-                value: net,
-                signed: true,
-                tone: netRounded == null || netRounded === 0 ? null : netRounded > 0 ? "good" : "bad",
-              },
-              { label: "USG%", value: row.usg_pct == null ? null : row.usg_pct * 100 },
+              { label: "Games", value: games, decimals: 0 },
+              { label: "PPG", value: careerAvg(seasons, (s) => s.pts) },
+              { label: "RPG", value: careerAvg(seasons, (s) => s.reb) },
+              { label: "APG", value: careerAvg(seasons, (s) => s.ast) },
+              { label: "Avg production", value: careerAvg(seasons, (s) => s.production_score) },
+              { label: "Star seasons", value: allStarSeasons, decimals: 0 },
             ]}
           />
         </section>
 
-        <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-          <div className="relative overflow-hidden rounded-3xl border border-line bg-surface/70 p-8">
-            <span className="absolute inset-x-0 top-0 h-1" style={{ background: ts.color }} aria-hidden />
-            <p className="text-xs font-medium uppercase tracking-[0.25em] text-dim">What he&apos;d cost</p>
-            <p className="mt-4 font-display text-3xl font-bold leading-tight">{row.pick_value ?? "—"}</p>
-            <dl className="mt-8 space-y-5">
-              {[
-                { k: "Trade score", v: row.trade_score },
-                { k: "Production (sets the stars)", v: row.production_score },
-              ].map(({ k, v }) => (
-                <div key={k}>
-                  <div className="flex items-baseline justify-between text-sm">
-                    <dt className="text-muted">{k}</dt>
-                    <dd className="font-display text-2xl font-bold tabular">{fmt.num(v)}</dd>
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-                    <div className="h-full rounded-full" style={{ width: `${v ?? 0}%`, background: ts.color }} />
-                  </div>
-                </div>
-              ))}
-            </dl>
-            <ValueFactors row={row} />
-          </div>
+        <section className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+          <CareerSummary playerId={playerId} />
 
           <div className="flex flex-col rounded-3xl border border-line bg-surface/70 p-8">
             <div className="mb-auto flex items-baseline justify-between pb-4">
-              <p className="text-xs font-medium uppercase tracking-[0.25em] text-dim">Trade score by season</p>
-              <p className="text-xs text-muted">{seasons.length} seasons</p>
+              <p className="text-xs font-medium uppercase tracking-[0.25em] text-dim">Production by season</p>
+              <p className="text-xs text-muted">click a season to open it</p>
             </div>
-            <TrendChart seasons={seasons} current={row.season} accent={t.accent} />
+            <TrendChart seasons={seasons} current={peak.season} accent={team(peak.team).accent} metric="production_score" />
             <div className="mt-auto" />
           </div>
         </section>
 
-        <AISummary key={row.season} playerId={playerId} season={row.season} />
+        <section className="pt-20">
+          <SectionTitle kicker={`${seasons.length} seasons`} title="Pick a season" />
+          <SeasonDirectory seasons={seasons} awardsBySeason={byseason} peakSeason={peak.season} />
+        </section>
 
-        {comps && comps.comparables.length > 0 && (
-          <section className="pt-20">
-            <SectionTitle kicker="Similarity search" title="Comparable trades" />
-            <Comparables items={comps.comparables} />
-          </section>
-        )}
-
-        {awards?.available && (
+        {awards?.available && awards.career.length > 0 && (
           <section className="pt-20">
             <SectionTitle kicker="Official NBA.com awards" title="Trophy case" />
-            <TrophyCase awards={awards} onSeason={row.season} />
+            <TrophyCase awards={awards} />
           </section>
         )}
-
-        <section className="pt-20">
-          <SectionTitle kicker="Career" title="Season by season" />
-          <div className="overflow-x-auto rounded-3xl border border-line">
-            <table className="w-full min-w-[1200px] whitespace-nowrap text-sm tabular">
-              <thead>
-                <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-dim">
-                  {["Season", "Team", "Age", "GP", "MIN", "PTS", "REB", "AST", "STL", "BLK", "FG%", "3P%", "TS%", "NET", "Rating", "Score", "Awards"].map((h) => (
-                    <th key={h} className={`px-4 py-3 font-medium ${h === "Season" || h === "Team" || h === "Rating" || h === "Awards" ? "" : "text-right"}`}>
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {[...seasons].reverse().map((s) => {
-                  const on = s.season === row.season;
-                  return (
-                    <tr
-                      key={s.season}
-                      className={`border-b border-line last:border-0 transition ${on ? "bg-white/[0.05]" : "hover:bg-white/[0.02]"}`}
-                    >
-                      <td className="px-4 py-3">
-                        <Link href={`?season=${s.season}`} scroll={false} className={`font-medium underline-offset-4 hover:underline ${on ? "text-gold" : ""}`}>
-                          {s.season}
-                        </Link>
-                      </td>
-                      <td className="px-4 py-3 text-muted">{s.team}</td>
-                      <td className="px-4 py-3 text-right">{fmt.int(s.age)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.int(s.gp)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.num(s.min)}</td>
-                      <td className="px-4 py-3 text-right font-semibold">{fmt.num(s.pts)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.num(s.reb)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.num(s.ast)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.num(s.stl)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.num(s.blk)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.pct(s.fg_pct)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.pct(s.fg3_pct)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.pct(s.ts_pct)}</td>
-                      <td className="px-4 py-3 text-right">{fmt.signed(s.net_rating)}</td>
-                      <td className="px-4 py-3 text-gold">{"★".repeat(Math.floor(s.stars))}{s.stars % 1 ? "½" : ""}<span className="text-white/10">{"★".repeat(5 - Math.ceil(s.stars))}</span></td>
-                      <td className="px-4 py-3 text-right font-semibold" style={{ color: tierStyle(s.tier).color }}>
-                        {fmt.num(s.trade_score)}
-                      </td>
-                      <td className="min-w-[220px] whitespace-normal px-4 py-3 text-xs text-muted">
-                        {(byseason[s.season] ?? []).map(shortAward).join(" · ") || <span className="text-dim">—</span>}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
       </div>
     </div>
   );

@@ -82,6 +82,12 @@ export default function PlayerHero({ row, seasons, photo, seasonAwards = [], awa
         </motion.div>
 
         <div className="min-w-0 pb-2">
+          <Link
+            href={`/player/${row.player_id}`}
+            className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3 py-1 text-xs text-white/70 transition hover:border-white/40 hover:text-white"
+          >
+            ← Career overview
+          </Link>
           <motion.p
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -172,7 +178,7 @@ export default function PlayerHero({ row, seasons, photo, seasonAwards = [], awa
             return (
               <Link
                 key={s.season}
-                href={`?season=${s.season}`}
+                href={`/player/${s.player_id}/${s.season}`}
                 scroll={false}
                 className={`relative shrink-0 px-4 pt-2 pb-3 text-center transition ${on ? "text-ink" : "text-white/45 hover:text-white/80"}`}
               >

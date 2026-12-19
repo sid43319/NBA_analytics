@@ -25,7 +25,7 @@ export function Spotlight({ players, photos = [] }: { players: SeasonRow[]; phot
             whileHover={{ y: -4 }}
           >
             <Link
-              href={`/player/${p.player_id}?season=${p.season}`}
+              href={`/player/${p.player_id}/${p.season}`}
               className="group relative flex h-full flex-col overflow-hidden rounded-3xl ring-1 ring-white/10"
               style={{ background: `linear-gradient(170deg, ${t.base} 0%, ${t.base} 55%, #06080d 140%)` }}
             >
@@ -129,7 +129,7 @@ export function RankList({ players, startRank = 1 }: { players: SeasonRow[]; sta
               transition={{ duration: 0.35, delay: Math.min(i, 8) * 0.03 }}
             >
               <Link
-                href={`/player/${p.player_id}?season=${p.season}`}
+                href={`/player/${p.player_id}/${p.season}`}
                 className="group grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-4 border-b border-line px-6 py-4 transition last:border-0 hover:bg-white/[0.03] md:grid-cols-[3rem_minmax(0,1fr)_7rem_4rem_repeat(3,4rem)_10rem]"
               >
                 <span className="font-display text-2xl font-bold text-dim tabular">{startRank + i}</span>

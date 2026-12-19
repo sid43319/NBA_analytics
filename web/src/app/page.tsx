@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { api, fmt, splitName } from "@/lib/api";
 import { team, tierStyle } from "@/lib/teams";
+import { HEROES } from "@/lib/heroes";
 import CoverHero from "@/components/CoverHero";
 import Stars from "@/components/Stars";
 import ApiDown from "@/components/ApiDown";
@@ -15,9 +16,17 @@ export default async function Home() {
   }
   const latest = leaders[0]?.season ?? "";
 
+  // each cover player links to his best season by production (trade score peaks young by design)
+  const covers = await Promise.all(HEROES.map((h) => api.player(h.playerId).catch(() => null)));
+  const bestSeasons: Record<number, string> = {};
+  for (const p of covers) {
+    if (!p?.seasons.length) continue;
+    bestSeasons[p.player_id] = p.seasons.reduce((a, b) => ((b.production_score ?? 0) > (a.production_score ?? 0) ? b : a)).season;
+  }
+
   return (
     <div className="pb-24">
-      <CoverHero latestSeason={latest} />
+      <CoverHero latestSeason={latest} bestSeasons={bestSeasons} />
 
       <section className="mx-auto max-w-7xl px-6 pt-20">
         <div className="mb-10 flex flex-wrap items-end justify-between gap-4">

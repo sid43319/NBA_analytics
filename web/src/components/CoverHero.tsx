@@ -10,7 +10,13 @@ import Basketball from "./Basketball";
 const ease = [0.22, 1, 0.36, 1] as const;
 
 // 2K-cover style: five skewed action panels behind a huge title.
-export default function CoverHero({ latestSeason }: { latestSeason: string }) {
+export default function CoverHero({
+  latestSeason,
+  bestSeasons = {},
+}: {
+  latestSeason: string;
+  bestSeasons?: Record<number, string>;
+}) {
   return (
     <section className="relative overflow-hidden border-b border-line">
       {/* glow + court lines */}
@@ -49,15 +55,25 @@ export default function CoverHero({ latestSeason }: { latestSeason: string }) {
             <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/30 to-transparent" aria-hidden />
             <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-bg/80 to-transparent" aria-hidden />
             <div className="absolute inset-x-0 top-0 h-1" style={{ background: h.accent }} aria-hidden />
-            <figcaption className="absolute inset-x-0 top-0 pl-[20%] pr-[8%] pt-4">
+            <Link
+              href={bestSeasons[h.playerId] ? `/player/${h.playerId}/${bestSeasons[h.playerId]}` : `/player/${h.playerId}`}
+              className="absolute inset-0 z-[1]"
+              aria-label={`${h.name}${bestSeasons[h.playerId] ? `, best season ${bestSeasons[h.playerId]}` : ""}`}
+            />
+            <figcaption className="pointer-events-none absolute inset-x-0 top-0 z-[2] pl-[20%] pr-[8%] pt-4">
               <span className="block font-display text-lg font-extrabold uppercase leading-none tracking-tight sm:text-2xl">
                 {h.name.split(" ").slice(-1)[0].replace("O'Neal", "Shaq")}
               </span>
+              {bestSeasons[h.playerId] && (
+                <span className="mt-1 block text-[10px] font-medium uppercase tracking-wider text-white/0 transition group-hover:text-white/80">
+                  Best season {bestSeasons[h.playerId]} →
+                </span>
+              )}
               <a
                 href={h.fileUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="mt-1 block truncate text-[9px] text-white/40 hover:text-white/70"
+                className="pointer-events-auto mt-1 block truncate text-[9px] text-white/40 hover:text-white/70"
               >
                 {h.author} · {h.license}
               </a>
