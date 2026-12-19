@@ -50,18 +50,14 @@ app.add_middleware(
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
-# compute_trade_value is run ONCE on the full multi-season dataset, so that
-# _era_normalize compares each player against their whole season and
-# progression_bonus can see the previous season. Scoring a single player's
-# rows on their own would min-max normalize a group of one (every stat -> 0.5).
-#
-# Scoring every season takes about a minute (progression_bonus scans the
-# dataframe once per row), so the result is cached to disk and rebuilt only
-# when the processed CSV or the model files change.
+# compute_trade_value is run ONCE on the full multi-season dataset: production
+# is measured against each whole season, and the trade score looks back up to
+# two seasons per player (snapshot, availability, progression). Scoring takes
+# well under a second; the disk cache just skips it when nothing changed.
 
 
 def _source_stamp() -> float:
-    files = [analyze.DATA_PATH, PROJECT_ROOT / "src" / "analyze.py"]
+    files = [analyze.DATA_PATH, analyze.DRAFT_PATH, PROJECT_ROOT / "src" / "analyze.py"]
     return max(f.stat().st_mtime for f in files if f.exists())
 
 
@@ -118,8 +114,14 @@ FIELD_MAP = {
     "PLUS_MINUS": "plus_minus",
     "W": "team_wins",
     "trade_score": "trade_score",
-    "upside_score": "upside_score",
-    "combined_value": "combined_value",
+    "production_score": "production_score",
+    "snapshot_z": "snapshot_z",
+    "age_factor": "age_factor",
+    "durability_factor": "durability_factor",
+    "availability": "availability",
+    "progression_factor": "progression_factor",
+    "pedigree_factor": "pedigree_factor",
+    "draft_pick": "draft_pick",
     "progression_bonus": "progression_bonus",
     "tier": "tier",
     "stars": "stars_text",
@@ -142,7 +144,7 @@ def _clean(value):
 def _row(row: pd.Series) -> dict:
     out = {key: _clean(row[col]) for col, key in FIELD_MAP.items() if col in row.index}
     stars_text = out.get("stars_text") or ""
-    out["stars"] = stars_text.count("★")
+    out["stars"] = stars_text.count("★") + (0.5 if "½" in stars_text else 0)
     return out
 
 
@@ -271,7 +273,7 @@ def _evaluation(player_id: int, season: str | None, n: int) -> dict:
         player_stats=stats,
         player_tier=str(target["tier"]),
         player_trade_score=float(target["trade_score"]),
-        player_upside_score=float(target["upside_score"]),
+        player_production_score=float(target["production_score"]),
         trades_df=get_trades(),
         n_comparables=n,
     )
@@ -300,7 +302,7 @@ def player_awards(player_id: int):
 # Results are cached on disk per player and season, so each one uses the free
 # quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
 
-SUMMARY_VERSION = "v2"
+SUMMARY_VERSION = "v3"
 
 SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
 Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
@@ -358,8 +360,10 @@ CAREER IN THE DATASET (regular season, per game):
 OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}
 AWARDS IN {season}: {', '.join(season_awards) if season_awards else 'none'}
 
-MODEL VERDICT FOR {season}: tier {p['tier']}, trade score {p['trade_score']}/100,
-upside {p['upside_score']}/100, estimated price: {p['pick_value']}
+MODEL VERDICT FOR {season}: production tier {p['tier']} (production {p['production_score']}/100, how well he played),
+trade score {p['trade_score']}/100 (production over 3 seasons adjusted for age x{p['age_factor']},
+availability x{p['durability_factor']}, scoring trend x{p['progression_factor']}, draft pedigree x{p['pedigree_factor']}),
+estimated price: {p['pick_value']}
 
 MOST SIMILAR HISTORICAL TRADES (from the similarity model):
 {chr(10).join(comp_lines)}"""

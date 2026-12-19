@@ -146,7 +146,7 @@ def format_comparables_prompt(
     comparable_trades: pd.DataFrame,
     player_tier: str,
     player_trade_score: float,
-    player_upside_score: float
+    player_production_score: float
 ) -> str:
     """
     Build the AI prompt for trade evaluation.
@@ -223,7 +223,7 @@ TARGET PLAYER TO EVALUATE:
 Name: {player_name}
 Season: {season} | Age: {age}
 Stats: {pts} PPG, {reb} RPG, {ast} APG | {impact_text} | TS%: {ts_pct:.1%}
-Model tier: {player_tier} | Trade score: {player_trade_score}/100 | Upside score: {player_upside_score}/100
+Production tier: {player_tier} (production {player_production_score}/100) | Trade score: {player_trade_score}/100 (includes age, availability, trend, draft pedigree)
 
 COMPARABLE HISTORICAL TRADES (what teams actually paid for similar players):
 {comparables_block}
@@ -307,7 +307,7 @@ def get_trade_evaluation(
     player_stats: dict,
     player_tier: str,
     player_trade_score: float,
-    player_upside_score: float,
+    player_production_score: float,
     trades_df: pd.DataFrame,
     n_comparables: int = 5
 ) -> tuple[pd.DataFrame, str]:
@@ -326,7 +326,7 @@ def get_trade_evaluation(
         comparable_trades=comparable_trades,
         player_tier=player_tier,
         player_trade_score=player_trade_score,
-        player_upside_score=player_upside_score,
+        player_production_score=player_production_score,
     )
 
     return comparable_trades, prompt

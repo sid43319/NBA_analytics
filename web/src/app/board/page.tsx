@@ -41,7 +41,7 @@ export default async function Board({ searchParams }: PageProps<"/board">) {
           <span className="text-white/35">board</span>
         </h1>
         <p className="mt-6 max-w-xl text-base text-muted">
-          Every player rated by the Analytics Lab model: stars first, then the numbers, then comparable trades.
+          Ranked by trade value. Stars show how well each player played; the score adds age, health, trend and draft pedigree.
         </p>
       </section>
 

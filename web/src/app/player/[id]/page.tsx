@@ -11,6 +11,7 @@ import AISummary from "@/components/AISummary";
 import TrophyCase from "@/components/TrophyCase";
 import { shortAward } from "@/lib/awards";
 import ApiDown from "@/components/ApiDown";
+import ValueFactors from "@/components/ValueFactors";
 
 export async function generateMetadata({ params }: PageProps<"/player/[id]">) {
   const { id } = await params;
@@ -101,8 +102,7 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
             <dl className="mt-8 space-y-5">
               {[
                 { k: "Trade score", v: row.trade_score },
-                { k: "Upside score", v: row.upside_score },
-                { k: "Combined value", v: row.combined_value },
+                { k: "Production (sets the stars)", v: row.production_score },
               ].map(({ k, v }) => (
                 <div key={k}>
                   <div className="flex items-baseline justify-between text-sm">
@@ -115,11 +115,7 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
                 </div>
               ))}
             </dl>
-            {row.progression_bonus != null && (
-              <p className="mt-6 text-xs text-muted tabular">
-                Progression vs last season: <span className="text-ink">{fmt.signed(row.progression_bonus)}</span>
-              </p>
-            )}
+            <ValueFactors row={row} />
           </div>
 
           <div className="flex flex-col rounded-3xl border border-line bg-surface/70 p-8">
@@ -187,7 +183,7 @@ export default async function PlayerPage({ params, searchParams }: PageProps<"/p
                       <td className="px-4 py-3 text-right">{fmt.pct(s.fg3_pct)}</td>
                       <td className="px-4 py-3 text-right">{fmt.pct(s.ts_pct)}</td>
                       <td className="px-4 py-3 text-right">{fmt.signed(s.net_rating)}</td>
-                      <td className="px-4 py-3 text-gold">{"★".repeat(s.stars)}<span className="text-white/10">{"★".repeat(5 - s.stars)}</span></td>
+                      <td className="px-4 py-3 text-gold">{"★".repeat(Math.floor(s.stars))}{s.stars % 1 ? "½" : ""}<span className="text-white/10">{"★".repeat(5 - Math.ceil(s.stars))}</span></td>
                       <td className="px-4 py-3 text-right font-semibold" style={{ color: tierStyle(s.tier).color }}>
                         {fmt.num(s.trade_score)}
                       </td>

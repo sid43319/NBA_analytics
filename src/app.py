@@ -21,6 +21,7 @@ from analyze import (
     format_player_prompt,
     trade_value_rankings,
     compute_trade_value,
+    PICK_LADDER,
     format_trade_value_prompt,
 )
 
@@ -40,7 +41,7 @@ def get_data():
     df = add_efficiency_metrics(df)
     return df
 
-@st.cache_data(show_spinner="Scoring every season (first run takes about a minute)...")
+@st.cache_data(show_spinner="Scoring every season...")
 def get_scored():
     # Score all seasons in one pass: _era_normalize groups by SEASON, and
     # progression_bonus needs each player's previous season in the frame.
@@ -159,13 +160,13 @@ elif view == "Trade Value":
 
     st.caption(
          "Era-normalized scores — players judged against their contemporaries. "
-        "trade_score = current value | upside_score = future value | "
-        "combined_value = weighted blend of both + trajectory."
+        "Stars and tier = production only (how well they played). "
+        "trade_score = what they'd cost: production over 3 seasons × age × availability × trend × draft pedigree."
     )
 
     seasons = sorted(df["SEASON"].unique().tolist(), reverse=True)
     tier_options = [
-        "All Tiers", "Superstar", "All-Star",
+        "All Tiers", "Superstar", "All-Star", "Borderline All-Star",
         "Quality Starter", "Solid Role Player",
         "Role Player", "Minimum Contract"
     ]
@@ -178,9 +179,8 @@ elif view == "Trade Value":
     with col3:
         min_gp = st.slider("Min games played", 1, 82, 20)
     with col4:
-        sort_options = {"Combined value (recommended)": "combined_value", 
-                        "Current trade score": "trade_score",
-                        "Upside/future value": "upside_score"
+        sort_options = {"Trade value (recommended)": "trade_score",
+                        "Production (how well they played)": "production_score",
                         }
         sort_label = st.selectbox("Sort by", list(sort_options.keys()))
         sort_col = sort_options[sort_label]                         
@@ -189,7 +189,7 @@ elif view == "Trade Value":
         tier_filter = None if selected_tier == "All Tiers" else selected_tier
 
         rankings = trade_value_rankings(
-            df,
+            get_scored(),
             season=str(selected_season),
             tier=tier_filter if tier_filter else "",
             min_games=min_gp,
@@ -224,42 +224,22 @@ elif view == "Trade Value":
 
         # pick value reference guide below the table
         st.subheader("Pick Value Reference")
-        st.caption("How to read the pick_value column — approximate trade cost based on score + age")
+        st.caption("How to read the pick_value column — trade_score already includes age, so one ladder fits everyone. "
+                   "Calibrated against the real trades in data/trades/trade_database.csv.")
 
         # display as a clean reference table
         import pandas as pd
-        reference = pd.DataFrame({
-            "Stars":    ["★★★★★", "★★★★☆", "★★★☆☆", "★★☆☆☆", "★☆☆☆☆"],
-            "Tier":     ["Superstar", "All-Star", "Quality Starter", "Role Player", "Depth"],
-            "Young (≤23)":  [
-                "2-3 unprotected firsts + All-Star",
-                "1-2 firsts + quality starter",
-                "1 first or 2 seconds + player",
-                "1-2 second round picks",
-                "1 late second",
-            ],
-            "Prime (24-27)": [
-                "2 unprotected firsts + quality starter",
-                "1 unprotected first + role players",
-                "1 protected first or 2 seconds",
-                "1 second round pick",
-                "expiring contract",
-            ],
-            "Veteran (28-31)": [
-                "1-2 firsts + multiple pieces",
-                "1 first (possibly protected)",
-                "1-2 second round picks",
-                "1 late second or filler",
-                "waiver / buyout candidate",
-            ],
-        })
+        reference = pd.DataFrame(
+            [(f"{t}+", label) for t, label in PICK_LADDER],
+            columns=["Trade score", "Approximate price"],
+        )
         st.dataframe(reference, use_container_width=True, hide_index=True)
 
         # tier distribution
         if "tier" in rankings.columns:
             st.subheader("Tier Distribution")
             tier_order = [
-                "Superstar", "All-Star", "Quality Starter",
+                "Superstar", "All-Star", "Borderline All-Star", "Quality Starter",
                 "Solid Role Player", "Role Player", "Minimum Contract"
             ]
 
@@ -357,13 +337,13 @@ elif view == "Trade Evaluator":
         top_row = scored_df.iloc[0]
         player_tier = str(top_row.get("tier", "Unknown"))
         player_trade_score = float(top_row.get("trade_score", 0))
-        player_upside_score = float(top_row.get("upside_score", 0))
+        player_production_score = float(top_row.get("production_score", 0))
         player_stars = str(top_row.get("stars", ""))
         player_pick_value = str(top_row.get("pick_value", ""))
     else:
         player_tier = "Unknown"
         player_trade_score = 0.0
-        player_upside_score = 0.0
+        player_production_score = 0.0
         player_stars = ""
         player_pick_value = ""
 
@@ -405,7 +385,7 @@ elif view == "Trade Evaluator":
         player_stats=player_stats_dict,
         player_tier=player_tier,
         player_trade_score=player_trade_score,
-        player_upside_score=player_upside_score,
+        player_production_score=player_production_score,
         trades_df=trades_df,
         n_comparables=5,
     )

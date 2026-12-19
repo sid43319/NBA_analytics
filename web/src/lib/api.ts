@@ -29,8 +29,14 @@ export type SeasonRow = {
   plus_minus: number | null;
   team_wins: number | null;
   trade_score: number;
-  upside_score: number | null;
-  combined_value: number | null;
+  production_score: number | null;
+  snapshot_z: number | null;
+  age_factor: number | null;
+  durability_factor: number | null;
+  availability: number | null;
+  progression_factor: number | null;
+  pedigree_factor: number | null;
+  draft_pick: number | null;
   progression_bonus: number | null;
   tier: string;
   stars: number;

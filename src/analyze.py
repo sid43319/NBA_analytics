@@ -1,0 +1,568 @@
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+PROJECT_ROOT = Path(__file__).parent.parent
+DATA_PATH = PROJECT_ROOT / "data" / "processed" / "player_stats_clean.csv"
+
+
+# ── Loading ───────────────────────────────────────────────────────────────────
+
+def load_data(path: Path = DATA_PATH) -> pd.DataFrame:
+    if not path.exists():
+        raise FileNotFoundError(
+            f"No data at {path.resolve()} — run scripts/clean_data.py first."
+        )
+    return pd.read_csv(path)
+
+
+# ── Transformations ───────────────────────────────────────────────────────────
+
+def add_efficiency_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    """Add computed columns. Always returns a new dataframe."""
+    df = df.copy()
+
+    if {"PTS", "MIN"}.issubset(df.columns):
+        df["PTS_PER_MIN"] = df["PTS"] / df["MIN"]
+
+    if {"PLUS_MINUS", "GP"}.issubset(df.columns):
+        plus_minus = pd.to_numeric(df["PLUS_MINUS"], errors="coerce")
+        games = pd.to_numeric(df["GP"], errors="coerce").replace(0, pd.NA)
+
+        # Historical CSVs often store season-total plus/minus, while nba_api's
+        # PerGame output stores it per game. Normalize both shapes here.
+        if plus_minus.abs().quantile(0.95) > 30:
+            df["PLUS_MINUS_PER_GAME"] = plus_minus / games
+        else:
+            df["PLUS_MINUS_PER_GAME"] = plus_minus
+
+    # only compute TS_PCT if not already fetched from advanced stats endpoint
+    # the advanced endpoint version is more accurate — don't overwrite it
+    if "TS_PCT" not in df.columns:
+        if {"PTS", "FGA", "FTA"}.issubset(df.columns):
+            df["TS_PCT"] = df["PTS"] / (2 * (df["FGA"] + 0.44 * df["FTA"]))
+
+    return df
+
+
+# ── Analysis ──────────────────────────────────────────────────────────────────
+
+def top_players(
+    df: pd.DataFrame,
+    stat: str = "PTS",
+    min_games: int = 20,
+    n: int = 10
+) -> pd.DataFrame:
+    if stat not in df.columns:
+        raise ValueError(f"'{stat}' not found. Available: {df.columns.tolist()}")
+
+    display_cols = [c for c in ["PLAYER_NAME", "TEAM_ABBREVIATION", "SEASON", stat, "GP"]
+                    if c in df.columns]
+
+    return (
+        df[df["GP"] >= min_games]
+        .sort_values(stat, ascending=False)
+        .head(n)
+        [display_cols]
+        .reset_index(drop=True)
+    )
+
+
+def team_summary(df: pd.DataFrame) -> pd.DataFrame:
+    stat_cols = ["PTS", "AST", "REB", "TS_PCT", "NET_RATING", "PIE"]
+    agg_dict = {col: "mean" for col in stat_cols if col in df.columns}
+
+    if not agg_dict:
+        raise ValueError("No stat columns found")
+
+    return (
+        df.groupby("TEAM_ABBREVIATION")
+        .agg(agg_dict)
+        .round(2)
+        .sort_values("PTS", ascending=False)
+    )
+
+
+def player_stats(df: pd.DataFrame, player_name: str) -> pd.DataFrame:
+    result = df[df["PLAYER_NAME"] == player_name]
+    if result.empty:
+        raise ValueError(f"'{player_name}' not found in dataset")
+    return result
+
+
+# ── AI Prompts ────────────────────────────────────────────────────────────────
+
+def format_player_prompt(player_df: pd.DataFrame, player_name: str) -> str:
+    rows = player_df.to_dict(orient="records")
+    if not rows:
+        raise ValueError(f"No data for {player_name}")
+
+    lines = []
+    for row in rows:
+        stats = {k: v for k, v in row.items()
+                 if k not in ["PLAYER_NAME", "TEAM_ABBREVIATION"]
+                 and v is not None}
+        stat_str = ", ".join(f"{k}: {v}" for k, v in stats.items())
+        team = row.get("TEAM_ABBREVIATION", "Unknown")
+        lines.append(f"  Team: {team} | {stat_str}")
+
+    stats_block = "\n".join(lines)
+
+    return f"""You are a basketball analyst. Here are the stats for {player_name}:
+
+{stats_block}
+
+Write a 3-4 sentence analyst summary of this player based on these numbers.
+Focus on what the stats reveal about their game and value.
+Be specific — reference the actual numbers.
+Keep it concise and analytical, not hype."""
+
+
+# ── Trade Value Model (v2.1) ──────────────────────────────────────────────────
+#
+# Two separate numbers per player-season:
+#
+#   production_score (0-100) → tier + stars
+#       How well did they PLAY this season, compared with everyone else that
+#       season? Box score + efficiency + impact only. No age, no contract.
+#
+#   trade_score (0-100) → pick_value
+#       What would a team PAY for them? Starts from production (the biggest
+#       piece), then multiplies in:
+#         - a 3-season production snapshot (one off year doesn't erase a star)
+#         - age (young = more years of prime; proven young stars most of all)
+#         - availability over the last 3 seasons (injury risk)
+#         - progression (a +10 PPG jump is a real signal)
+#         - draft pedigree (top picks carry value before they produce)
+#       Contracts are the planned next multiplier (no salary data yet).
+
+# Production weights. Scoring/creation weighted up and team-context stats
+# (NET_RATING, plus-minus) weighted down: those also measure teammates, which
+# is why a +9.8 role player on a great team used to outrank a 29 PPG star.
+STAT_WEIGHTS = {
+    # counting
+    "PTS":        0.24,
+    "REB":        0.06,
+    "AST":        0.10,
+    "STL":        0.04,
+    "BLK":        0.04,
+
+    # efficiency / role
+    "TS_PCT":     0.10,
+    "USG_PCT":    0.10,  # creation burden: high usage = the offense runs through them
+    "PIE":        0.14,
+    "AST_PCT":    0.04,
+
+    # team impact
+    "NET_RATING": 0.06,
+    "PLUS_MINUS_PER_GAME": 0.04,
+    "DEF_RATING": 0.04,  # already inverted — higher = better defender
+}
+
+# Intentional fallback for the checked-in traditional-stats CSV. Without this,
+# the advanced model silently re-normalizes a partial set of weights and acts
+# like missing NET_RATING/PIE/USG_PCT data never mattered.
+BASE_STAT_WEIGHTS = {
+    "PTS":                   0.18,
+    "REB":                   0.12,
+    "AST":                   0.14,
+    "STL":                   0.08,
+    "BLK":                   0.07,
+    "TS_PCT":                0.18,
+    "PLUS_MINUS_PER_GAME":   0.23,
+}
+
+# Who sets the bar each season: real rotation players only, so garbage-time
+# players don't drag the average down.
+QUALIFIED_MIN_GP = 20
+QUALIFIED_MIN_MIN = 12.0
+# Fewer games than this and the production score is shrunk toward average
+# (10 great games is not proof of a great season).
+FULL_SAMPLE_GP = 25
+
+# production_score = 55 + 12 × (standard deviations above the qualified
+# average). Fixed cutoffs, no cap on how many players fit a tier: a season
+# with 11 elite players gets 11 Superstars, a thin one gets 3.
+# Average per season since 1996: ~7 Superstars, ~14 All-Stars, ~19 Borderline.
+TIER_THRESHOLDS = [
+    (85, "Superstar"),
+    (76, "All-Star"),
+    (70, "Borderline All-Star"),
+    (61, "Quality Starter"),
+    (52, "Solid Role Player"),
+    (43, "Role Player"),
+    (0,  "Minimum Contract"),
+]
+
+TIER_STARS = {
+    "Superstar": 5.0,
+    "All-Star": 4.5,
+    "Borderline All-Star": 4.0,
+    "Quality Starter": 3.5,
+    "Solid Role Player": 3.0,
+    "Role Player": 2.0,
+    "Minimum Contract": 1.0,
+}
+
+# Regular-season length when it wasn't 82 (lockouts, COVID).
+SEASON_GAMES = {1998: 50, 2011: 66, 2019: 72, 2020: 72}
+
+# How much each of the last three seasons counts (this season first).
+SNAPSHOT_WEIGHTS = (0.60, 0.25, 0.15)
+AVAILABILITY_WEIGHTS = (0.60, 0.25, 0.15)
+
+# Age curve for trade value. 27 is neutral.
+AGE_CURVE = {
+    19: 1.40, 20: 1.35, 21: 1.28, 22: 1.20, 23: 1.13, 24: 1.08, 25: 1.05,
+    26: 1.02, 27: 1.00, 28: 0.97, 29: 0.93, 30: 0.88, 31: 0.83, 32: 0.77,
+    33: 0.70, 34: 0.63, 35: 0.56,
+}
+
+# Draft pedigree: (last pick in band, multiplier). Second round / undrafted = 1.0.
+DRAFT_PEDIGREE = [(4, 2.5), (14, 1.6), (22, 1.3), (30, 1.1)]
+# Share of the pedigree bonus kept in year 1, 2, 3... of a career.
+PEDIGREE_DECAY = [1.0, 0.8, 0.6, 0.4, 0.2]
+
+# Trade value → 0-100. log(value) passes through a logistic curve so a few
+# outliers can't squash everyone else (the old min-max problem), and scores
+# mean the same thing every season.
+TRADE_CURVE_MID = 0.9
+TRADE_CURVE_SCALE = 0.85
+PRODUCTION_CURVE = 0.75   # how steeply value climbs with production
+
+# What a trade_score would cost, highest first. Age is already inside
+# trade_score, so one ladder works for everyone. Calibrated against the real
+# deals in data/trades/trade_database.csv (score in the season of the trade):
+#   88.6 Harden 2021 → 4 firsts + young players     80.0 Davis 2019 → 3 firsts + 3 young players
+#   69.5 Mitchell 2022 → 3 firsts + 3 players        70.4 Durant 2023 → 4 firsts + Bridges
+#   61.8 D. Murray 2022 → 3 firsts                   54.8 Conley 2019 → 2 firsts
+#   43.5 J. Allen 2021 → 1 first                     34.4 Poeltl 2023 → 1 protected first
+PICK_LADDER = [
+    (85, "4-5 firsts + young starters (franchise player)"),
+    (73, "3-4 firsts + quality young players"),
+    (64, "2-3 firsts + rotation players"),
+    (55, "1-2 firsts + rotation players"),
+    (46, "1 first + rotation players"),
+    (36, "1 first (likely protected)"),
+    (26, "a protected first or a few seconds"),
+    (15, "second-round picks / salary filler"),
+    (0,  "minimum contract / waiver candidate"),
+]
+
+DRAFT_PATH = PROJECT_ROOT / "data" / "processed" / "draft_history.csv"
+
+
+def load_draft_history(path: Path = DRAFT_PATH) -> pd.DataFrame | None:
+    """
+    PLAYER_ID → draft year and overall pick, from nba_api's DraftHistory
+    (src/scripts/fetch_draft.py). Returns None when the file isn't there, and
+    pedigree is then treated as 1.0 for everyone.
+    """
+    if not path.exists():
+        return None
+    d = pd.read_csv(path, usecols=["PERSON_ID", "SEASON", "OVERALL_PICK"])
+    d = d.sort_values("SEASON").drop_duplicates("PERSON_ID", keep="last")
+    return d.rename(columns={"PERSON_ID": "PLAYER_ID", "SEASON": "DRAFT_YEAR"})
+
+
+def _season_year(season: pd.Series) -> pd.Series:
+    """'2023-24' → 2023"""
+    return season.astype(str).str[:4].astype(int)
+
+
+def _qualified(df: pd.DataFrame) -> pd.Series:
+    mask = pd.Series(True, index=df.index)
+    if "GP" in df.columns:
+        mask &= df["GP"] >= QUALIFIED_MIN_GP
+    if "MIN" in df.columns:
+        mask &= df["MIN"] >= QUALIFIED_MIN_MIN
+    return mask
+
+
+def _season_z(df: pd.DataFrame, values: pd.Series, qualified: pd.Series) -> pd.Series:
+    """
+    Standard score within each season: how many standard deviations above the
+    qualified average. Unlike min-max, one outlier season (Jokić) doesn't
+    shrink everyone else's number.
+    """
+    groups = df["SEASON"] if "SEASON" in df.columns else pd.Series(0, index=df.index)
+    ref = values.where(qualified)
+    mean = ref.groupby(groups).transform("mean")
+    std = ref.groupby(groups).transform("std").replace(0, np.nan)
+    # no spread (or a one-player season) → everyone is average
+    return ((values - mean) / std).astype(float).fillna(0.0)
+
+
+def _production(df: pd.DataFrame, weights: dict[str, float]) -> pd.Series:
+    """Weighted production z-score per player-season."""
+    qualified = _qualified(df)
+    total = sum(weights.values())
+    raw = pd.Series(0.0, index=df.index)
+    for stat, weight in weights.items():
+        stat_z = _season_z(df, pd.to_numeric(df[stat], errors="coerce"), qualified)
+        raw += stat_z.clip(-3, 4) * (weight / total)
+
+    z = _season_z(df, raw, qualified)
+    if "GP" in df.columns:
+        z = z * (df["GP"] / FULL_SAMPLE_GP).clip(upper=1.0)
+    return z
+
+
+def _assign_tier(score: float) -> str:
+    for threshold, label in TIER_THRESHOLDS:
+        if score >= threshold:
+            return label
+    return "Minimum Contract"
+
+
+def _stars(tier: str) -> str:
+    """Tier → star string with half stars, e.g. '★★★★½'."""
+    value = TIER_STARS.get(tier, 1.0)
+    full = int(value)
+    half = value - full >= 0.5
+    return "★" * full + ("½" if half else "") + "☆" * (5 - full - int(half))
+
+
+def _pick_value(trade_score: float) -> str:
+    for threshold, label in PICK_LADDER:
+        if trade_score >= threshold:
+            return label
+    return PICK_LADDER[-1][1]
+
+
+def _prior(df: pd.DataFrame, col: str, years_back: int) -> pd.Series:
+    """The same player's value of `col` from `years_back` seasons earlier (NaN if no row)."""
+    lookup = df.set_index(["PLAYER_ID", "_year"])[col]
+    key = pd.MultiIndex.from_arrays([df["PLAYER_ID"], df["_year"] - years_back])
+    return pd.Series(lookup.reindex(key).to_numpy(), index=df.index)
+
+
+def _trade_model_weights(df: pd.DataFrame) -> tuple[str, dict[str, float]]:
+    """Choose a complete scoring profile that matches the available data."""
+    if "NET_RATING" in df.columns and df["NET_RATING"].notna().any():
+        return "advanced_net_rating", STAT_WEIGHTS
+    return "traditional_plus_minus", BASE_STAT_WEIGHTS
+
+
+def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add production_score, tier, stars, trade_score, pick_value and the trade
+    factors. Pass every season you have: the snapshot, availability and
+    progression look back up to two seasons per player.
+    """
+    df = add_efficiency_metrics(df.copy())
+    model_profile, selected_weights = _trade_model_weights(df)
+    weights = {s: w for s, w in selected_weights.items() if s in df.columns}
+    if not weights:
+        raise ValueError("No stat columns found to compute trade value")
+
+    # ── production → tier and stars ─────────────────────────────────────────
+    df["production_z"] = _production(df, weights)
+    df["production_score"] = (55 + 12 * df["production_z"]).clip(0, 100).round(1)
+    df["tier"] = df["production_score"].apply(_assign_tier)
+    df["stars"] = df["tier"].apply(_stars)
+    df["model_profile"] = model_profile
+
+    # ── history lookups ──────────────────────────────────────────────────────
+    has_history = {"PLAYER_ID", "SEASON"}.issubset(df.columns)
+    if has_history:
+        df["_year"] = _season_year(df["SEASON"])
+        season_games = df["_year"].map(lambda y: SEASON_GAMES.get(y, 82))
+        df["_share"] = (df["GP"] / season_games).clip(upper=1.0) if "GP" in df.columns else 1.0
+
+        first_year = df.groupby("PLAYER_ID")["_year"].transform("min")
+        z1, z2 = _prior(df, "production_z", 1), _prior(df, "production_z", 2)
+        s1, s2 = _prior(df, "_share", 1), _prior(df, "_share", 2)
+        # a season he was already in the league for but has no row = missed it entirely
+        s1 = s1.where(s1.notna(), (df["_year"] - 1 >= first_year).map({True: 0.0, False: float("nan")}))
+        s2 = s2.where(s2.notna(), (df["_year"] - 2 >= first_year).map({True: 0.0, False: float("nan")}))
+    else:
+        df["_share"] = 1.0
+        z1 = z2 = s1 = s2 = pd.Series(float("nan"), index=df.index)
+
+    # ── 3-season snapshot, weighted by games actually played ────────────────
+    # Kawhi 2017-18 (9 games) mostly reads as his 2016-17 season.
+    w0 = SNAPSHOT_WEIGHTS[0] * df["_share"].clip(lower=0.05)
+    w1 = SNAPSHOT_WEIGHTS[1] * s1.fillna(0)
+    w2 = SNAPSHOT_WEIGHTS[2] * s2.fillna(0)
+    df["snapshot_z"] = (
+        (w0 * df["production_z"] + w1 * z1.fillna(0) + w2 * z2.fillna(0)) / (w0 + w1 + w2)
+    )
+
+    # ── availability: share of team games over the last 3 seasons ───────────
+    a0, a1, a2 = AVAILABILITY_WEIGHTS
+    avail = (a0 * df["_share"] + a1 * s1.fillna(0) + a2 * s2.fillna(0)) / (
+        a0 + a1 * s1.notna() + a2 * s2.notna()
+    )
+    df["availability"] = avail.round(3)
+    df["durability_factor"] = (0.5 + 0.5 * avail).round(3)
+
+    # ── progression: PPG change vs the season right before ──────────────────
+    if has_history and "PTS" in df.columns:
+        pts_change = (df["PTS"] - _prior(df, "PTS", 1)).clip(-5, 10)
+        df["progression_bonus"] = pts_change.round(1)
+        df["progression_factor"] = (1 + 0.03 * pts_change).fillna(1.0).round(3)
+    else:
+        df["progression_bonus"] = float("nan")
+        df["progression_factor"] = 1.0
+
+    # ── age ─────────────────────────────────────────────────────────────────
+    if "AGE" in df.columns:
+        age = df["AGE"].fillna(27)
+        base = age.round().clip(19, 35).map(AGE_CURVE)
+        # stars age slower: up to half the decline is forgiven
+        established = ((df["snapshot_z"] - 1.5) / 1.5).clip(0, 1)
+        age_factor = base.where(base >= 1, base + (1 - base) * 0.5 * established)
+        # proven young stars: +10% per year of prime (before 27) at full star level
+        star = (df["snapshot_z"] - 1.5).clip(0, 1)
+        age_factor = age_factor * (1 + 0.10 * (27 - age).clip(0, 6) * star)
+        df["age_factor"] = age_factor.round(3)
+    else:
+        df["age_factor"] = 1.0
+
+    # ── draft pedigree ──────────────────────────────────────────────────────
+    draft = load_draft_history() if has_history else None
+    if draft is not None:
+        info = df[["PLAYER_ID"]].merge(draft, on="PLAYER_ID", how="left").set_index(df.index)
+        df["draft_pick"] = info["OVERALL_PICK"]
+        bonus = pd.Series(1.0, index=df.index)
+        for last_pick, mult in reversed(DRAFT_PEDIGREE):
+            bonus = bonus.where(~(info["OVERALL_PICK"] <= last_pick), mult)
+        career_year = (df["_year"] - info["DRAFT_YEAR"] + 1)
+        keep = career_year.map(
+            lambda n: PEDIGREE_DECAY[int(n) - 1] if pd.notna(n) and 1 <= n <= len(PEDIGREE_DECAY) else 0.0
+        )
+        df["pedigree_factor"] = (1 + (bonus - 1) * keep).round(3)
+    else:
+        df["draft_pick"] = float("nan")
+        df["pedigree_factor"] = 1.0
+
+    # ── trade score ─────────────────────────────────────────────────────────
+    log_value = PRODUCTION_CURVE * df["snapshot_z"] + np.log(
+        df["age_factor"] * df["durability_factor"] * df["progression_factor"] * df["pedigree_factor"]
+    )
+    df["trade_score"] = (
+        100 / (1 + np.exp(-(log_value - TRADE_CURVE_MID) / TRADE_CURVE_SCALE))
+    ).round(1)
+    df["pick_value"] = df["trade_score"].apply(_pick_value)
+
+    df["production_z"] = df["production_z"].round(3)
+    df["snapshot_z"] = df["snapshot_z"].round(3)
+    return df.drop(columns=[c for c in ["_year", "_share"] if c in df.columns])
+
+
+def trade_value_rankings(
+    df: pd.DataFrame,
+    season: str | None = None,
+    tier: str | None = None,
+    min_games: int = 20,
+    n: int = 50,
+    sort_by: str = "trade_score"
+) -> pd.DataFrame:
+    # Score every season first: the snapshot, availability and progression
+    # need each player's earlier seasons. Already-scored frames are reused.
+    df = df.copy() if "trade_score" in df.columns else compute_trade_value(df)
+
+    if season is None and "SEASON" in df.columns:
+        season = df["SEASON"].max()
+
+    if season and "SEASON" in df.columns:
+        df = df[df["SEASON"] == season]
+
+    if "GP" in df.columns:
+        df = df[df["GP"] >= min_games]
+
+    if tier:
+        df = df[df["tier"] == tier]
+
+    display_cols = [c for c in [
+        # identity
+        "PLAYER_NAME", "TEAM_ABBREVIATION", "SEASON", "AGE", "GP",
+
+        # standard stats scouts look at first
+        "PTS",          # PPG
+        "REB",          # RPG
+        "AST",          # APG
+        "FG_PCT",       # FG%
+        "TS_PCT",       # True shooting %
+        "USG_PCT",      # Usage rate
+        "NET_RATING",   # preferred impact metric when available
+        "PLUS_MINUS_PER_GAME",  # fallback impact metric
+        "PIE",
+
+        # model output
+        "stars",            # production rating (half stars)
+        "tier",             # production tier
+        "production_score", # how well they played, 0-100
+        "trade_score",      # what they'd cost: production + age + health + trend + pedigree
+        "pick_value",       # trade_score as a pick package
+        "age_factor",
+        "durability_factor",
+        "progression_factor",
+        "pedigree_factor",
+        "model_profile",
+    ] if c in df.columns]
+
+    return (
+        df[display_cols]
+        .sort_values(sort_by, ascending=False)
+        .head(n)
+        .reset_index(drop=True)
+    )
+
+
+def format_trade_value_prompt(player_row: dict) -> str:
+    name       = player_row.get("PLAYER_NAME", "This player")
+    tier       = player_row.get("tier", "Unknown")
+    score      = player_row.get("trade_score", 0)
+    production = player_row.get("production_score", 0)
+    age        = player_row.get("AGE", "Unknown")
+    gp         = player_row.get("GP", "Unknown")
+    pts        = player_row.get("PTS", 0)
+    reb        = player_row.get("REB", 0)
+    ast        = player_row.get("AST", 0)
+    ts_pct     = player_row.get("TS_PCT", 0)
+    net_rating = player_row.get("NET_RATING")
+    plus_minus = player_row.get("PLUS_MINUS_PER_GAME")
+    usg_pct    = player_row.get("USG_PCT", "N/A")
+    pie        = player_row.get("PIE")
+    model_profile = player_row.get("model_profile", "traditional_plus_minus")
+    progression_bonus = player_row.get("progression_bonus", 0)
+    season     = player_row.get("SEASON", "Unknown")
+
+    if pd.notna(net_rating):
+        impact_line = f"{float(net_rating):.1f} NET_RATING"
+        impact_instruction = "reference NET_RATING and efficiency"
+    elif pd.notna(plus_minus):
+        impact_line = f"{float(plus_minus):.1f} PLUS_MINUS per game"
+        impact_instruction = (
+            "reference PLUS_MINUS as a noisy team-impact proxy and efficiency; "
+            "do not claim NET_RATING is available"
+        )
+    else:
+        impact_line = "No team-impact metric available"
+        impact_instruction = "explain that team-impact data is unavailable"
+
+    if pd.notna(pie):
+        impact_line += f", {pie} PIE"
+
+    return f"""You are an NBA front office analyst evaluating trade value.
+
+Player: {name}
+Season: {season}
+Production tier: {tier} (production {production}/100)
+Trade score: {score}/100 (production adjusted for age, availability, trend and draft pedigree)
+Age: {age} | Games Played: {gp}
+
+Counting stats: {pts} PPG, {reb} RPG, {ast} APG
+Efficiency: {ts_pct:.1%} True Shooting, {usg_pct} Usage Rate
+Team impact: {impact_line}
+Scoring model: {model_profile}
+
+In 3-4 sentences:
+1. Explain why this player has this trade value tier - {impact_instruction}, not just counting stats
+2. What they offer a team acquiring them
+3. What type of team should target them and why
+
+Be specific with the numbers. Analytical tone, not hype.
+Note if their counting stats over or understate their value based on team impact metrics."""
