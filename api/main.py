@@ -57,7 +57,10 @@ app.add_middleware(
 
 
 def _source_stamp() -> float:
-    files = [analyze.DATA_PATH, analyze.DRAFT_PATH, PROJECT_ROOT / "src" / "analyze.py"]
+    files = [
+        analyze.DATA_PATH, analyze.DRAFT_PATH, analyze.DEFENSE_PATH,
+        analyze.SALARY_PATH, analyze.CONTRACTS_PATH, PROJECT_ROOT / "src" / "analyze.py",
+    ]
     return max(f.stat().st_mtime for f in files if f.exists())
 
 
@@ -115,12 +118,18 @@ FIELD_MAP = {
     "W": "team_wins",
     "trade_score": "trade_score",
     "production_score": "production_score",
+    "defense_bonus": "defense_bonus",
     "snapshot_z": "snapshot_z",
     "age_factor": "age_factor",
     "durability_factor": "durability_factor",
     "availability": "availability",
     "progression_factor": "progression_factor",
     "pedigree_factor": "pedigree_factor",
+    "contract_factor": "contract_factor",
+    "salary": "salary",
+    "salary_share": "salary_share",
+    "fair_salary_share": "fair_salary_share",
+    "contract_years": "contract_years",
     "draft_pick": "draft_pick",
     "progression_bonus": "progression_bonus",
     "tier": "tier",
@@ -302,7 +311,7 @@ def player_awards(player_id: int):
 # Results are cached on disk per player and season, so each one uses the free
 # quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
 
-SUMMARY_VERSION = "v3"
+SUMMARY_VERSION = "v5"
 
 SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
 Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
@@ -356,6 +365,15 @@ def _groq_json(prompt: str) -> str:
     return (response.choices[0].message.content or "").strip()
 
 
+def _contract_line(p: dict) -> str:
+    if p.get("salary") is None:
+        return "no salary data"
+    paid, fair = p.get("salary_share"), p.get("fair_salary_share")
+    verdict = "underpaid" if fair > paid * 1.1 else "overpaid" if paid > fair * 1.1 else "about fairly paid"
+    return (f"${p['salary'] / 1e6:.1f}M this season, {paid:.0%} of an average team payroll "
+            f"vs {fair:.0%} that his production is worth, so {verdict}")
+
+
 def _summary_prompt(player_id: int, season: str) -> str:
     rows = _player_rows(player_id)
     evaluation = _evaluation(player_id, season, 5)
@@ -391,9 +409,10 @@ CAREER IN THE DATASET (regular season, per game):
 OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}
 AWARDS IN {season}: {', '.join(season_awards) if season_awards else 'none'}
 
-MODEL VERDICT FOR {season}: production tier {p['tier']} (production {p['production_score']}/100, how well he played),
+MODEL VERDICT FOR {season}: production tier {p['tier']} (production {p['production_score']}/100, how well he played; includes +{p['defense_bonus']} for defensive honors),
 trade score {p['trade_score']}/100 (production over 3 seasons adjusted for age x{p['age_factor']},
-availability x{p['durability_factor']}, scoring trend x{p['progression_factor']}, draft pedigree x{p['pedigree_factor']}),
+availability x{p['durability_factor']}, scoring trend x{p['progression_factor']}, draft pedigree x{p['pedigree_factor']},
+contract x{p['contract_factor']}: {_contract_line(p)}),
 estimated price: {p['pick_value']}
 
 MOST SIMILAR HISTORICAL TRADES (from the similarity model):
@@ -431,7 +450,7 @@ def create_summary(player_id: int, season: str, refresh: bool = False):
 # ── Career overview summary ───────────────────────────────────────────────────
 # The player overview page: who he is across the whole career. No trade talk.
 
-CAREER_SUMMARY_VERSION = "c2"
+CAREER_SUMMARY_VERSION = "c3"
 
 CAREER_INSTRUCTIONS = """You write the career overview on an NBA player's profile page.
 Use only the facts below. Do not invent awards, injuries, contracts, teams, or stats.

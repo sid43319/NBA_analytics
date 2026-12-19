@@ -114,6 +114,12 @@ export default async function PlayerSeasonPage({ params }: PageProps<"/player/[i
                 </div>
               ))}
             </dl>
+            {row.defense_bonus > 0 && (
+              <p className="mt-3 text-xs text-muted">
+                Includes <span className="font-semibold text-good">+{fmt.num(row.defense_bonus)}</span> for defense
+                {row.defense_bonus >= 6 ? " (Defensive Player of the Year)" : row.defense_bonus >= 4 ? " (All-Defensive 1st Team)" : row.defense_bonus >= 2 ? " (All-Defensive 2nd Team)" : " (carried from last season's honors)"}
+              </p>
+            )}
             <ValueFactors row={row} />
           </div>
 

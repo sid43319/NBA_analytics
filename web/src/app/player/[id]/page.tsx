@@ -74,7 +74,7 @@ export default async function PlayerOverviewPage({ params, searchParams }: PageP
   const headline = awards?.available ? awards.career.filter((a) => a.headline) : [];
 
   const games = seasons.reduce((n, s) => n + (s.gp ?? 0), 0);
-  const allStarSeasons = seasons.filter((s) => s.tier === "Superstar" || s.tier === "All-Star").length;
+  const allStarSeasons = seasons.filter((s) => ["Superstar", "Star", "All-Star"].includes(s.tier)).length;
 
   return (
     <div className="pb-24">

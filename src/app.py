@@ -166,7 +166,7 @@ elif view == "Trade Value":
 
     seasons = sorted(df["SEASON"].unique().tolist(), reverse=True)
     tier_options = [
-        "All Tiers", "Superstar", "All-Star", "Borderline All-Star",
+        "All Tiers", "Superstar", "Star", "All-Star", "Borderline All-Star",
         "Quality Starter", "Solid Role Player",
         "Role Player", "Minimum Contract"
     ]
@@ -239,7 +239,7 @@ elif view == "Trade Value":
         if "tier" in rankings.columns:
             st.subheader("Tier Distribution")
             tier_order = [
-                "Superstar", "All-Star", "Borderline All-Star", "Quality Starter",
+                "Superstar", "Star", "All-Star", "Borderline All-Star", "Quality Starter",
                 "Solid Role Player", "Role Player", "Minimum Contract"
             ]
 

@@ -118,13 +118,15 @@ Be specific — reference the actual numbers.
 Keep it concise and analytical, not hype."""
 
 
-# ── Trade Value Model (v2.1) ──────────────────────────────────────────────────
+# ── Trade Value Model (v2.2) ──────────────────────────────────────────────────
 #
 # Two separate numbers per player-season:
 #
 #   production_score (0-100) → tier + stars
 #       How well did they PLAY this season, compared with everyone else that
-#       season? Box score + efficiency + impact only. No age, no contract.
+#       season? Box score + efficiency + impact, plus a defense bonus from
+#       DPOY / All-Defensive voting (box scores barely see defense).
+#       No age, no contract.
 #
 #   trade_score (0-100) → pick_value
 #       What would a team PAY for them? Starts from production (the biggest
@@ -133,8 +135,10 @@ Keep it concise and analytical, not hype."""
 #         - age (young = more years of prime; proven young stars most of all)
 #         - availability over the last 3 seasons (injury risk)
 #         - progression (a +10 PPG jump is a real signal)
-#         - draft pedigree (top picks carry value before they produce)
-#       Contracts are the planned next multiplier (no salary data yet).
+#         - draft pedigree (top picks carry value before they produce; it
+#           fades as seasons of evidence come in, good or bad)
+#         - contract: is he paid less or more than his production is worth,
+#           and for how many more years (a cheap star is worth more in a trade)
 
 # Production weights. Scoring/creation weighted up and team-context stats
 # (NET_RATING, plus-minus) weighted down: those also measure teammates, which
@@ -183,9 +187,10 @@ FULL_SAMPLE_GP = 25
 # production_score = 55 + 12 × (standard deviations above the qualified
 # average). Fixed cutoffs, no cap on how many players fit a tier: a season
 # with 11 elite players gets 11 Superstars, a thin one gets 3.
-# Average per season since 1996: ~7 Superstars, ~14 All-Stars, ~19 Borderline.
+# Average per season since 1996: ~7 Superstars, ~6 Stars, ~10 All-Stars, ~19 Borderline.
 TIER_THRESHOLDS = [
     (85, "Superstar"),
+    (80, "Star"),
     (76, "All-Star"),
     (70, "Borderline All-Star"),
     (61, "Quality Starter"),
@@ -196,10 +201,11 @@ TIER_THRESHOLDS = [
 
 TIER_STARS = {
     "Superstar": 5.0,
-    "All-Star": 4.5,
-    "Borderline All-Star": 4.0,
-    "Quality Starter": 3.5,
-    "Solid Role Player": 3.0,
+    "Star": 4.5,
+    "All-Star": 4.0,
+    "Borderline All-Star": 3.5,
+    "Quality Starter": 3.0,
+    "Solid Role Player": 2.5,
     "Role Player": 2.0,
     "Minimum Contract": 1.0,
 }
@@ -220,8 +226,45 @@ AGE_CURVE = {
 
 # Draft pedigree: (last pick in band, multiplier). Second round / undrafted = 1.0.
 DRAFT_PEDIGREE = [(4, 2.5), (14, 1.6), (22, 1.3), (30, 1.1)]
-# Share of the pedigree bonus kept in year 1, 2, 3... of a career.
-PEDIGREE_DECAY = [1.0, 0.8, 0.6, 0.4, 0.2]
+# Pedigree is a guess made before there's evidence, so it fades two ways:
+#   - with time: full in year 1, gone after PEDIGREE_FADE_YEARS (a smooth
+#     line, no cliff: Edwards lost 23% of his value overnight in year 6)
+#   - with proof: the further his production is from average, good or bad,
+#     the less the draft slot still matters (at |z| = PEDIGREE_PROVEN_Z, none)
+PEDIGREE_FADE_YEARS = 6
+PEDIGREE_PROVEN_Z = 3.0
+
+# Young-star premium: +10% value per year under 27, scaled by how proven a
+# star he is (none at snapshot z YOUNG_STAR_FROM, full at YOUNG_STAR_FULL ≈
+# All-Star level). Proven production replaces pedigree as the reason he's valuable.
+YOUNG_STAR_RATE = 0.10
+YOUNG_STAR_FROM = 1.0
+YOUNG_STAR_FULL = 2.0
+
+# Defense bonus in production points. Box scores (steals, blocks, team
+# defensive rating) miss most of defense, so DPOY / All-Defensive voting stands
+# in for it. A season whose awards aren't out yet carries half of last season's.
+DEFENSE_PATH = PROJECT_ROOT / "data" / "processed" / "honors.csv"
+DEFENSE_BONUS = {"DPOY": 6.0, "ALL_DEF_1": 4.0, "ALL_DEF_2": 2.0}
+DEFENSE_CARRY = 0.5
+
+# Contracts. Salaries are compared as a share of an average team payroll that
+# season (sum of all salaries / 30), so 1998 and 2026 deals are comparable.
+SALARY_PATH = PROJECT_ROOT / "data" / "processed" / "salaries.csv"
+CONTRACTS_PATH = PROJECT_ROOT / "data" / "processed" / "contracts.csv"
+# Fair salary share by 3-season production z: the median veteran (4+ years in
+# the league) at each level, 1996-97 to 2025-26. Above z = 2 the real medians
+# flatten only because max contracts cap what stars can earn, so the line keeps
+# its slope there (Jokić on a max deal is underpaid, not fairly paid).
+FAIR_SALARY = [(-1.5, 0.015), (-1.0, 0.029), (-0.5, 0.055), (0.0, 0.092),
+               (0.5, 0.137), (1.0, 0.182), (1.5, 0.218), (2.0, 0.250)]
+FAIR_SALARY_SLOPE_ABOVE = 0.07   # per z, beyond the last point
+# How much each remaining contract year counts (later years are less certain).
+CONTRACT_YEAR_WEIGHTS = (1.0, 0.8, 0.6, 0.45, 0.35)
+OPTION_YEAR_WEIGHT = 0.5          # a player or team option year counts half
+PAYROLL_GROWTH = 0.07             # assumed yearly payroll growth for future seasons
+CONTRACT_STRENGTH = 0.5           # log value per (payroll share × weighted year)
+CONTRACT_LIMITS = (0.75, 1.25)    # contract can move value by ±25% at most
 
 # Trade value → 0-100. log(value) passes through a logistic curve so a few
 # outliers can't squash everyone else (the old min-max problem), and scores
@@ -263,6 +306,154 @@ def load_draft_history(path: Path = DRAFT_PATH) -> pd.DataFrame | None:
     d = pd.read_csv(path, usecols=["PERSON_ID", "SEASON", "OVERALL_PICK"])
     d = d.sort_values("SEASON").drop_duplicates("PERSON_ID", keep="last")
     return d.rename(columns={"PERSON_ID": "PLAYER_ID", "SEASON": "DRAFT_YEAR"})
+
+
+def load_defense_awards(path: Path = DEFENSE_PATH) -> pd.DataFrame | None:
+    """
+    PLAYER_ID, SEASON, AWARD (DPOY / ALL_DEF_1 / ALL_DEF_2), from
+    src/scripts/import_archive.py (honors.csv; other honors there are ignored). None when the file isn't there
+    (then there's no defense bonus).
+    """
+    if not path.exists():
+        return None
+    return pd.read_csv(path, dtype={"SEASON": str})
+
+
+def _defense_bonus(df: pd.DataFrame) -> pd.Series:
+    """Production points for each player-season's best defensive honor."""
+    awards = load_defense_awards()
+    zero = pd.Series(0.0, index=df.index)
+    if awards is None or awards.empty or not {"PLAYER_ID", "SEASON"}.issubset(df.columns):
+        return zero
+    awards = awards.assign(points=awards["AWARD"].map(DEFENSE_BONUS).fillna(0.0))
+    best = awards.groupby(["PLAYER_ID", "SEASON"])["points"].max()
+
+    key = pd.MultiIndex.from_arrays([df["PLAYER_ID"], df["SEASON"].astype(str)])
+    bonus = pd.Series(best.reindex(key).to_numpy(), index=df.index).fillna(0.0)
+
+    # seasons after the last one with awards: carry part of last season's honor
+    latest = _season_year(awards["SEASON"]).max()
+    year = _season_year(df["SEASON"])
+    pending = year > latest
+    if pending.any():
+        prev_key = pd.MultiIndex.from_arrays(
+            [df["PLAYER_ID"], (year - 1).astype(str) + "-" + (year % 100).astype(str).str.zfill(2)]
+        )
+        carried = pd.Series(best.reindex(prev_key).to_numpy(), index=df.index).fillna(0.0)
+        bonus = bonus.where(~pending, DEFENSE_CARRY * carried)
+    return bonus
+
+
+def load_salaries(path: Path = SALARY_PATH) -> pd.DataFrame | None:
+    """PLAYER_ID, SEASON, SALARY from src/scripts/import_archive.py (None if missing)."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, dtype={"SEASON": str})
+
+
+def load_contracts(path: Path = CONTRACTS_PATH) -> pd.DataFrame | None:
+    """Current deals: SALARY_<season> and OPTION_<season> columns per player."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, dtype={"SEASON": str})
+
+
+def _fair_salary_share(z: pd.Series) -> pd.Series:
+    """What a player producing at snapshot z is worth, as a share of a team payroll."""
+    xs, ys = zip(*FAIR_SALARY)
+    fair = pd.Series(np.interp(z, xs, ys), index=z.index)
+    above = z > xs[-1]
+    return fair.where(~above, ys[-1] + FAIR_SALARY_SLOPE_ABOVE * (z - xs[-1]))
+
+
+def _contract_schedule(df: pd.DataFrame, by_key: pd.Series, payroll: pd.Series) -> tuple[list, list]:
+    """
+    For each remaining contract year k (0 = this season): the salary as a share
+    of that season's average payroll, and how much the year counts.
+
+    Current deals (contracts.csv): the real future salaries; option years count
+    half (but never the current season, which is already being paid). Future
+    payrolls are grown PAYROLL_GROWTH a year from the current one.
+    Past seasons: the deal is read off the salary history. It continues while
+    next season's salary is within -15% / +20% of this one (raises inside a deal
+    are capped near 8%; a new deal usually jumps).
+    """
+    weights = CONTRACT_YEAR_WEIGHTS
+    year = _season_year(df["SEASON"])
+    label = lambda y: f"{y}-{(y + 1) % 100:02d}"
+    latest_payroll = payroll.iloc[-1]
+    latest_year = _season_year(pd.Series(payroll.index)).max()
+
+    shares, counts = [], []
+    prev, alive = None, pd.Series(True, index=df.index)
+    for k, w in enumerate(weights):
+        seasons = (year + k).map(label)
+        key = pd.MultiIndex.from_arrays([df["PLAYER_ID"], seasons])
+        sal = pd.Series(by_key.reindex(key).to_numpy(), index=df.index, dtype=float)
+        if k == 0:
+            alive = sal.notna()
+        else:
+            alive &= sal.notna() & (sal / prev).between(0.85, 1.20)
+        pay = seasons.map(payroll)
+        pay = pay.fillna(latest_payroll * (1 + PAYROLL_GROWTH) ** ((year + k) - latest_year))
+        shares.append((sal / pay).where(alive))
+        counts.append(pd.Series(np.where(alive, w, 0.0), index=df.index))
+        prev = sal
+
+    contracts = load_contracts()
+    if contracts is not None and not contracts.empty:
+        current = contracts["SEASON"].iloc[0]
+        cur_year = _season_year(pd.Series([current])).iloc[0]
+        con = contracts.drop_duplicates("PLAYER_ID").set_index("PLAYER_ID")
+        cols = sorted(c for c in con.columns if c.startswith("SALARY_"))
+        rows = (df["SEASON"] == current) & df["PLAYER_ID"].isin(con.index)
+        ids = df.loc[rows, "PLAYER_ID"]
+        for k, w in enumerate(weights):
+            if k >= len(cols):
+                shares[k] = shares[k].where(~rows)
+                counts[k] = counts[k].where(~rows, 0.0)
+                continue
+            sal = ids.map(con[cols[k]])
+            opt = con.get("OPTION_" + cols[k][len("SALARY_"):])
+            optional = ids.map(opt).notna() if (opt is not None and k > 0) else pd.Series(False, index=ids.index)
+            season_k = label(cur_year + k)
+            pay = payroll.get(season_k, latest_payroll * (1 + PAYROLL_GROWTH) ** (cur_year + k - latest_year))
+            shares[k] = shares[k].where(~rows, sal / pay)
+            counts[k] = counts[k].copy()
+            counts[k].loc[rows] = np.where(sal.notna(), w * np.where(optional, OPTION_YEAR_WEIGHT, 1.0), 0.0)
+    return shares, counts
+
+
+def _contract_factor(df: pd.DataFrame) -> pd.DataFrame:
+    """salary, salary_share, fair_salary_share, contract_years and contract_factor."""
+    out = pd.DataFrame(index=df.index)
+    salaries = load_salaries()
+    if salaries is None or not {"PLAYER_ID", "SEASON"}.issubset(df.columns):
+        out["salary"] = np.nan
+        out["salary_share"] = np.nan
+        out["fair_salary_share"] = np.nan
+        out["contract_years"] = np.nan
+        out["contract_factor"] = 1.0
+        return out
+
+    by_key = salaries.set_index(["PLAYER_ID", "SEASON"])["SALARY"]
+    payroll = salaries.groupby("SEASON")["SALARY"].sum().sort_index() / 30
+    key = pd.MultiIndex.from_arrays([df["PLAYER_ID"], df["SEASON"].astype(str)])
+    salary = pd.Series(by_key.reindex(key).to_numpy(), index=df.index, dtype=float)
+    fair = _fair_salary_share(df["snapshot_z"])
+
+    shares, counts = _contract_schedule(df, by_key, payroll)
+    surplus = sum(c * (fair - sh).fillna(0.0) for sh, c in zip(shares, counts))
+    years = sum(counts)
+
+    lo, hi = CONTRACT_LIMITS
+    factor = np.exp((CONTRACT_STRENGTH * surplus).clip(np.log(lo), np.log(hi)))
+    out["salary"] = salary
+    out["salary_share"] = shares[0].round(3)
+    out["fair_salary_share"] = fair.round(3)
+    out["contract_years"] = years.where(salary.notna()).round(2)
+    out["contract_factor"] = factor.where(salary.notna(), 1.0).round(3)  # no salary data -> neutral
+    return out
 
 
 def _season_year(season: pd.Series) -> pd.Series:
@@ -357,7 +548,9 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("No stat columns found to compute trade value")
 
     # ── production → tier and stars ─────────────────────────────────────────
-    df["production_z"] = _production(df, weights)
+    df["defense_bonus"] = _defense_bonus(df)
+    # the bonus is in production points; 12 points = one standard deviation
+    df["production_z"] = _production(df, weights) + df["defense_bonus"] / 12
     df["production_score"] = (55 + 12 * df["production_z"]).clip(0, 100).round(1)
     df["tier"] = df["production_score"].apply(_assign_tier)
     df["stars"] = df["tier"].apply(_stars)
@@ -413,9 +606,9 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
         # stars age slower: up to half the decline is forgiven
         established = ((df["snapshot_z"] - 1.5) / 1.5).clip(0, 1)
         age_factor = base.where(base >= 1, base + (1 - base) * 0.5 * established)
-        # proven young stars: +10% per year of prime (before 27) at full star level
-        star = (df["snapshot_z"] - 1.5).clip(0, 1)
-        age_factor = age_factor * (1 + 0.10 * (27 - age).clip(0, 6) * star)
+        # proven young stars: +10% per year of prime (before 27), full at All-Star level
+        star = ((df["snapshot_z"] - YOUNG_STAR_FROM) / (YOUNG_STAR_FULL - YOUNG_STAR_FROM)).clip(0, 1)
+        age_factor = age_factor * (1 + YOUNG_STAR_RATE * (27 - age).clip(0, 6) * star)
         df["age_factor"] = age_factor.round(3)
     else:
         df["age_factor"] = 1.0
@@ -428,18 +621,22 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
         bonus = pd.Series(1.0, index=df.index)
         for last_pick, mult in reversed(DRAFT_PEDIGREE):
             bonus = bonus.where(~(info["OVERALL_PICK"] <= last_pick), mult)
-        career_year = (df["_year"] - info["DRAFT_YEAR"] + 1)
-        keep = career_year.map(
-            lambda n: PEDIGREE_DECAY[int(n) - 1] if pd.notna(n) and 1 <= n <= len(PEDIGREE_DECAY) else 0.0
-        )
-        df["pedigree_factor"] = (1 + (bonus - 1) * keep).round(3)
+        career_year = df["_year"] - info["DRAFT_YEAR"] + 1
+        by_time = (1 - (career_year - 1) / PEDIGREE_FADE_YEARS).clip(0, 1).fillna(0.0)
+        unproven = (1 - df["snapshot_z"].abs() / PEDIGREE_PROVEN_Z).clip(0, 1)
+        df["pedigree_factor"] = (1 + (bonus - 1) * by_time * unproven).round(3)
     else:
         df["draft_pick"] = float("nan")
         df["pedigree_factor"] = 1.0
 
+    # ── contract ────────────────────────────────────────────────────────────
+    contract = _contract_factor(df)
+    df[contract.columns] = contract
+
     # ── trade score ─────────────────────────────────────────────────────────
     log_value = PRODUCTION_CURVE * df["snapshot_z"] + np.log(
-        df["age_factor"] * df["durability_factor"] * df["progression_factor"] * df["pedigree_factor"]
+        df["age_factor"] * df["durability_factor"] * df["progression_factor"]
+        * df["pedigree_factor"] * df["contract_factor"]
     )
     df["trade_score"] = (
         100 / (1 + np.exp(-(log_value - TRADE_CURVE_MID) / TRADE_CURVE_SCALE))
@@ -493,13 +690,16 @@ def trade_value_rankings(
         # model output
         "stars",            # production rating (half stars)
         "tier",             # production tier
-        "production_score", # how well they played, 0-100
+        "production_score", # how well they played, 0-100 (includes defense bonus)
+        "defense_bonus",    # production points from DPOY / All-Defensive
         "trade_score",      # what they'd cost: production + age + health + trend + pedigree
         "pick_value",       # trade_score as a pick package
         "age_factor",
         "durability_factor",
         "progression_factor",
         "pedigree_factor",
+        "contract_factor",
+        "salary",
         "model_profile",
     ] if c in df.columns]
 

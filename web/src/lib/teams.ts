@@ -53,6 +53,7 @@ export function team(abbr: string | null | undefined): Team {
 
 export const TIER_STYLE: Record<string, { color: string; glow: boolean }> = {
   Superstar: { color: "#F5B83D", glow: true },
+  "Star": { color: "#FF9F43", glow: true },
   "All-Star": { color: "#B39DFF", glow: true },
   "Borderline All-Star": { color: "#E58BD6", glow: false },
   "Quality Starter": { color: "#5FA8FF", glow: false },
