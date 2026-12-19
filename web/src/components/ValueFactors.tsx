@@ -20,7 +20,8 @@ export default function ValueFactors({ row }: { row: SeasonRow }) {
       factor: row.pedigree_factor,
       note: row.draft_pick == null ? "undrafted / no data" : `#${row.draft_pick} pick`,
     },
-    { label: "Contract", factor: row.contract_factor, note: contractNote, wide: true },
+    { label: "Prestige", factor: row.prestige_factor, note: row.prestige_factor > 1 ? "recent All-NBA / MVP votes" : "no recent All-NBA or MVP votes" },
+    { label: "Contract", factor: row.contract_factor, note: contractNote },
   ];
   return (
     <div className="mt-8 border-t border-line pt-6">

@@ -79,8 +79,8 @@ export default async function Home() {
         <h2 className="font-display text-5xl font-extrabold uppercase tracking-tight">How a value is built</h2>
         <div className="mt-10 grid gap-5 md:grid-cols-3">
           {[
-            ["01", "Production sets the stars", "Scoring, creation, efficiency and impact, measured against everyone in the same season, plus a boost for DPOY and All-Defensive honors. That alone decides the tier and star rating."],
-            ["02", "Price adds the context", "Trade value blends three seasons, then adjusts for age, games played, a rising or falling scoring trend, draft pedigree and contract value."],
+            ["01", "Production sets the stars", "Scoring, creation, efficiency and impact, measured against everyone in the same season, with on-court impact (EPM), DPOY and All-Defensive honors, and how he played in the playoffs. That alone decides the tier and star rating."],
+            ["02", "Price adds the context", "Trade value blends three seasons, then adjusts for age, games played, a rising or falling scoring trend, draft pedigree, All-NBA prestige and contract value."],
             ["03", "Checked against real deals", "The price ladder is calibrated on actual trades, and each player is matched to the most similar players who were really dealt."],
           ].map(([n, title, body]) => (
             <div key={n} className="rounded-3xl border border-line bg-surface/70 p-7">

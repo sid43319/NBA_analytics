@@ -161,6 +161,13 @@ STAT_WEIGHTS = {
     "NET_RATING": 0.06,
     "PLUS_MINUS_PER_GAME": 0.04,
     "DEF_RATING": 0.04,  # already inverted — higher = better defender
+
+    # on-court impact the box score can't see, from EPM (2001-02 on; earlier
+    # seasons have none and count as average here). Both halves at the same
+    # weight: using only defense penalized offense-first stars like Brunson
+    # without crediting the offense EPM also measures.
+    "EPM_OFF":    0.08,
+    "EPM_DEF":    0.08,
 }
 
 # Intentional fallback for the checked-in traditional-stats CSV. Without this,
@@ -247,10 +254,39 @@ YOUNG_STAR_FULL = 2.0
 DEFENSE_PATH = PROJECT_ROOT / "data" / "processed" / "honors.csv"
 DEFENSE_BONUS = {"DPOY": 6.0, "ALL_DEF_1": 4.0, "ALL_DEF_2": 2.0}
 DEFENSE_CARRY = 0.5
+# From 2001-02 on, EPM measures the same defense the voters saw, so the award
+# bonus is cut to this share where a season has EPM (no double counting).
+DEFENSE_BONUS_WITH_EPM = 0.5
 
 # Contracts. Salaries are compared as a share of an average team payroll that
 # season (sum of all salaries / 30), so 1998 and 2026 deals are comparable.
 SALARY_PATH = PROJECT_ROOT / "data" / "processed" / "salaries.csv"
+EPM_PATH = PROJECT_ROOT / "data" / "processed" / "epm.csv"
+PLAYOFF_PATH = PROJECT_ROOT / "data" / "processed" / "playoff_stats.csv"
+
+# Playoffs (1999-00 on). Two parts, both in production points:
+# - performance: did his box score rise or fall vs his own regular season,
+#   measured on the regular season's scale and centered so the typical
+#   playoff drop-off counts as 0; 1 SD = PLAYOFF_PERF_POINTS, full weight at
+#   PLAYOFF_FULL_GP games, rotation players (20+ min) only
+# - run: PLAYOFF_RUN_POINTS per round past the first (about 6 games a round),
+#   for core players (30+ min) only, up to 3 rounds
+PLAYOFF_BOX_WEIGHTS = {"PTS": .45, "AST": .18, "REB": .12, "STL": .05, "BLK": .05, "TS_PCT": .15}
+PLAYOFF_PERF_POINTS = 2.0
+PLAYOFF_PERF_CLIP = 2.5
+PLAYOFF_FULL_GP = 12
+PLAYOFF_ROTATION_MIN = 20
+PLAYOFF_RUN_POINTS = 1.0
+PLAYOFF_CORE_MIN = 30
+
+# Prestige (trade value): the market pays for a name. Points per season from
+# All-NBA (1st 3, 2nd 2, 3rd 1) plus 4 x MVP vote share, over this season and
+# the two before (weights 1 / .6 / .3); factor = 1 + PRESTIGE_PER_POINT x pts.
+PRESTIGE_POINTS = {"ALL_NBA_1": 3.0, "ALL_NBA_2": 2.0, "ALL_NBA_3": 1.0}
+PRESTIGE_MVP_POINTS = 4.0
+PRESTIGE_RECENCY = (1.0, 0.6, 0.3)
+PRESTIGE_PER_POINT = 0.02
+PRESTIGE_MAX = 1.12
 CONTRACTS_PATH = PROJECT_ROOT / "data" / "processed" / "contracts.csv"
 # Fair salary share by 3-season production z: the median veteran (4+ years in
 # the league) at each level, 1996-97 to 2025-26. Above z = 2 the real medians
@@ -342,6 +378,80 @@ def _defense_bonus(df: pd.DataFrame) -> pd.Series:
         carried = pd.Series(best.reindex(prev_key).to_numpy(), index=df.index).fillna(0.0)
         bonus = bonus.where(~pending, DEFENSE_CARRY * carried)
     return bonus
+
+
+def load_epm(path: Path = EPM_PATH) -> pd.DataFrame | None:
+    """PLAYER_ID, SEASON, EPM_OFF, EPM_DEF, EPM from src/scripts/import_archive.py."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, dtype={"SEASON": str})
+
+
+def add_epm(df: pd.DataFrame) -> pd.DataFrame:
+    """Attach EPM_DEF (and EPM_OFF / EPM) to each player-season that has it."""
+    epm = load_epm()
+    if epm is None or not {"PLAYER_ID", "SEASON"}.issubset(df.columns) or "EPM_DEF" in df.columns:
+        return df
+    return df.merge(
+        epm[["PLAYER_ID", "SEASON", "EPM_OFF", "EPM_DEF", "EPM"]], on=["PLAYER_ID", "SEASON"], how="left"
+    ).set_axis(df.index)
+
+
+def _playoff_bonus(df: pd.DataFrame) -> pd.DataFrame:
+    """playoff_gp, playoff_perf, playoff_run (production points) per player-season."""
+    out = pd.DataFrame({"playoff_gp": 0.0, "playoff_perf": 0.0, "playoff_run": 0.0}, index=df.index)
+    if not PLAYOFF_PATH.exists() or not {"PLAYER_ID", "SEASON"}.issubset(df.columns):
+        return out
+    po = pd.read_csv(PLAYOFF_PATH, dtype={"SEASON": str})
+    stats = [s for s in PLAYOFF_BOX_WEIGHTS if s in df.columns and s in po.columns]
+    q = _qualified(df)
+    mean = df[q].groupby("SEASON")[stats].mean()
+    std = df[q].groupby("SEASON")[stats].std()
+
+    def composite(frame: pd.DataFrame) -> pd.Series:
+        total = pd.Series(0.0, index=frame.index)
+        for st in stats:
+            z = (pd.to_numeric(frame[st], errors="coerce") - frame["SEASON"].map(mean[st])) / frame["SEASON"].map(std[st])
+            total += z.clip(-3, 5).fillna(0.0) * PLAYOFF_BOX_WEIGHTS[st]
+        return total
+
+    reg = df[["PLAYER_ID", "SEASON"]].assign(reg_c=composite(df)).drop_duplicates(["PLAYER_ID", "SEASON"])
+    po = po[po["SEASON"].isin(mean.index)].copy()
+    po["po_c"] = composite(po)
+    x = po.merge(reg, on=["PLAYER_ID", "SEASON"], how="inner")
+    x["delta"] = x["po_c"] - x["reg_c"]
+    rotation = (x["GP"] >= 4) & (x["MIN"] >= PLAYOFF_ROTATION_MIN)
+    x["delta"] -= x["SEASON"].map(x[rotation].groupby("SEASON")["delta"].median()).fillna(0.0)
+    sd = x.loc[rotation, "delta"].std() or 1.0
+    x["playoff_perf"] = (
+        (x["delta"] / sd).clip(-PLAYOFF_PERF_CLIP, PLAYOFF_PERF_CLIP)
+        * (x["GP"] / PLAYOFF_FULL_GP).clip(upper=1.0)
+        * PLAYOFF_PERF_POINTS
+    ).where(x["MIN"] >= PLAYOFF_ROTATION_MIN, 0.0)
+    x["playoff_run"] = (((x["GP"] - 6) / 6).clip(0, 3) * PLAYOFF_RUN_POINTS).where(x["MIN"] >= PLAYOFF_CORE_MIN, 0.0)
+    x = x.rename(columns={"GP": "playoff_gp"}).set_index(["PLAYER_ID", "SEASON"])
+    keys = pd.MultiIndex.from_frame(df[["PLAYER_ID", "SEASON"]])
+    for col in out.columns:
+        out[col] = x[col].reindex(keys).fillna(0.0).to_numpy()
+    return out
+
+
+def _prestige_factor(df: pd.DataFrame) -> pd.Series:
+    """Trade-value multiplier for recent All-NBA teams and MVP votes."""
+    one = pd.Series(1.0, index=df.index)
+    honors = load_defense_awards()
+    if honors is None or not {"PLAYER_ID", "SEASON"}.issubset(df.columns):
+        return one
+    pts = honors["AWARD"].map(PRESTIGE_POINTS).fillna(0.0)
+    mvp = honors["SHARE"].where(honors["AWARD"].isin(["MVP", "MVP_VOTES"]), 0.0).fillna(0.0) * PRESTIGE_MVP_POINTS
+    per = (honors.assign(p=pts + mvp).groupby(["PLAYER_ID", "SEASON"])["p"].sum())
+    start = df["SEASON"].str[:4].astype(int)
+    total = pd.Series(0.0, index=df.index)
+    for back, weight in enumerate(PRESTIGE_RECENCY):
+        season = (start - back).astype(str) + "-" + ((start - back + 1) % 100).astype(str).str.zfill(2)
+        keys = pd.MultiIndex.from_arrays([df["PLAYER_ID"], season])
+        total += per.reindex(keys).fillna(0.0).to_numpy() * weight
+    return (1 + PRESTIGE_PER_POINT * total).clip(upper=PRESTIGE_MAX).round(3)
 
 
 def load_salaries(path: Path = SALARY_PATH) -> pd.DataFrame | None:
@@ -541,7 +651,7 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
     factors. Pass every season you have: the snapshot, availability and
     progression look back up to two seasons per player.
     """
-    df = add_efficiency_metrics(df.copy())
+    df = add_epm(add_efficiency_metrics(df.copy()))
     model_profile, selected_weights = _trade_model_weights(df)
     weights = {s: w for s, w in selected_weights.items() if s in df.columns}
     if not weights:
@@ -549,8 +659,13 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
 
     # ── production → tier and stars ─────────────────────────────────────────
     df["defense_bonus"] = _defense_bonus(df)
-    # the bonus is in production points; 12 points = one standard deviation
-    df["production_z"] = _production(df, weights) + df["defense_bonus"] / 12
+    if "EPM_DEF" in df.columns:
+        df["defense_bonus"] = df["defense_bonus"].where(df["EPM_DEF"].isna(), df["defense_bonus"] * DEFENSE_BONUS_WITH_EPM)
+    playoffs = _playoff_bonus(df)
+    df[playoffs.columns] = playoffs
+    df["playoff_bonus"] = (playoffs["playoff_perf"] + playoffs["playoff_run"]).round(1)
+    # bonuses are in production points; 12 points = one standard deviation
+    df["production_z"] = _production(df, weights) + (df["defense_bonus"] + df["playoff_bonus"]) / 12
     df["production_score"] = (55 + 12 * df["production_z"]).clip(0, 100).round(1)
     df["tier"] = df["production_score"].apply(_assign_tier)
     df["stars"] = df["tier"].apply(_stars)
@@ -632,11 +747,12 @@ def compute_trade_value(df: pd.DataFrame) -> pd.DataFrame:
     # ── contract ────────────────────────────────────────────────────────────
     contract = _contract_factor(df)
     df[contract.columns] = contract
+    df["prestige_factor"] = _prestige_factor(df)
 
     # ── trade score ─────────────────────────────────────────────────────────
     log_value = PRODUCTION_CURVE * df["snapshot_z"] + np.log(
         df["age_factor"] * df["durability_factor"] * df["progression_factor"]
-        * df["pedigree_factor"] * df["contract_factor"]
+        * df["pedigree_factor"] * df["contract_factor"] * df["prestige_factor"]
     )
     df["trade_score"] = (
         100 / (1 + np.exp(-(log_value - TRADE_CURVE_MID) / TRADE_CURVE_SCALE))
@@ -692,6 +808,7 @@ def trade_value_rankings(
         "tier",             # production tier
         "production_score", # how well they played, 0-100 (includes defense bonus)
         "defense_bonus",    # production points from DPOY / All-Defensive
+        "playoff_bonus",    # production points from playoff play and depth of run
         "trade_score",      # what they'd cost: production + age + health + trend + pedigree
         "pick_value",       # trade_score as a pick package
         "age_factor",
@@ -699,6 +816,7 @@ def trade_value_rankings(
         "progression_factor",
         "pedigree_factor",
         "contract_factor",
+        "prestige_factor",
         "salary",
         "model_profile",
     ] if c in df.columns]

@@ -59,7 +59,7 @@ app.add_middleware(
 def _source_stamp() -> float:
     files = [
         analyze.DATA_PATH, analyze.DRAFT_PATH, analyze.DEFENSE_PATH,
-        analyze.SALARY_PATH, analyze.CONTRACTS_PATH, PROJECT_ROOT / "src" / "analyze.py",
+        analyze.SALARY_PATH, analyze.CONTRACTS_PATH, analyze.EPM_PATH, analyze.PLAYOFF_PATH, PROJECT_ROOT / "src" / "analyze.py",
     ]
     return max(f.stat().st_mtime for f in files if f.exists())
 
@@ -119,6 +119,12 @@ FIELD_MAP = {
     "trade_score": "trade_score",
     "production_score": "production_score",
     "defense_bonus": "defense_bonus",
+    "playoff_bonus": "playoff_bonus",
+    "playoff_gp": "playoff_gp",
+    "prestige_factor": "prestige_factor",
+    "EPM_OFF": "epm_off",
+    "EPM_DEF": "epm_def",
+    "EPM": "epm",
     "snapshot_z": "snapshot_z",
     "age_factor": "age_factor",
     "durability_factor": "durability_factor",
@@ -311,7 +317,7 @@ def player_awards(player_id: int):
 # Results are cached on disk per player and season, so each one uses the free
 # quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
 
-SUMMARY_VERSION = "v5"
+SUMMARY_VERSION = "v8"
 
 SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
 Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
@@ -409,10 +415,10 @@ CAREER IN THE DATASET (regular season, per game):
 OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}
 AWARDS IN {season}: {', '.join(season_awards) if season_awards else 'none'}
 
-MODEL VERDICT FOR {season}: production tier {p['tier']} (production {p['production_score']}/100, how well he played; includes +{p['defense_bonus']} for defensive honors),
+MODEL VERDICT FOR {season}: production tier {p['tier']} (production {p['production_score']}/100, how well he played; includes +{p['defense_bonus']} for defensive honors and {p.get('playoff_bonus'):+} for playoffs over {p.get('playoff_gp'):.0f} games; EPM offense {p.get('epm_off')} / defense {p.get('epm_def')}),
 trade score {p['trade_score']}/100 (production over 3 seasons adjusted for age x{p['age_factor']},
 availability x{p['durability_factor']}, scoring trend x{p['progression_factor']}, draft pedigree x{p['pedigree_factor']},
-contract x{p['contract_factor']}: {_contract_line(p)}),
+contract x{p['contract_factor']}: {_contract_line(p)}, prestige from All-NBA/MVP votes x{p.get('prestige_factor')}),
 estimated price: {p['pick_value']}
 
 MOST SIMILAR HISTORICAL TRADES (from the similarity model):

@@ -114,10 +114,37 @@ export default async function PlayerSeasonPage({ params }: PageProps<"/player/[i
                 </div>
               ))}
             </dl>
-            {row.defense_bonus > 0 && (
+            {(row.epm_def != null || row.defense_bonus > 0 || row.playoff_gp > 0) && (
               <p className="mt-3 text-xs text-muted">
-                Includes <span className="font-semibold text-good">+{fmt.num(row.defense_bonus)}</span> for defense
-                {row.defense_bonus >= 6 ? " (Defensive Player of the Year)" : row.defense_bonus >= 4 ? " (All-Defensive 1st Team)" : row.defense_bonus >= 2 ? " (All-Defensive 2nd Team)" : " (carried from last season's honors)"}
+                Impact counted:
+                {row.epm_off != null && row.epm_def != null && (
+                  <>
+                    {" "}EPM offense{" "}
+                    <span className={`font-semibold tabular ${row.epm_off > 0.5 ? "text-good" : row.epm_off < -0.5 ? "text-bad" : ""}`}>
+                      {fmt.signed(row.epm_off)}
+                    </span>
+                    , defense{" "}
+                    <span className={`font-semibold tabular ${row.epm_def > 0.5 ? "text-good" : row.epm_def < -0.5 ? "text-bad" : ""}`}>
+                      {fmt.signed(row.epm_def)}
+                    </span>{" "}
+                    per 100
+                  </>
+                )}
+                {row.defense_bonus > 0 && (
+                  <>
+                    {row.epm_def != null ? " · " : " "}
+                    <span className="font-semibold text-good">+{fmt.num(row.defense_bonus)}</span> for honors
+                  </>
+                )}
+                {row.playoff_gp > 0 && (
+                  <>
+                    {" · "}
+                    <span className={`font-semibold tabular ${row.playoff_bonus > 0 ? "text-good" : row.playoff_bonus < 0 ? "text-bad" : ""}`}>
+                      {fmt.signed(row.playoff_bonus)}
+                    </span>{" "}
+                    for playoffs ({row.playoff_gp} games)
+                  </>
+                )}
               </p>
             )}
             <ValueFactors row={row} />

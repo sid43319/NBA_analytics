@@ -31,6 +31,12 @@ export type SeasonRow = {
   trade_score: number;
   production_score: number | null;
   defense_bonus: number;
+  playoff_bonus: number;
+  playoff_gp: number;
+  prestige_factor: number;
+  epm_off: number | null;
+  epm_def: number | null;
+  epm: number | null;
   contract_factor: number;
   salary: number | null;
   salary_share: number | null;

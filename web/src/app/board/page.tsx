@@ -41,7 +41,7 @@ export default async function Board({ searchParams }: PageProps<"/board">) {
           <span className="text-white/35">board</span>
         </h1>
         <p className="mt-6 max-w-xl text-base text-muted">
-          Ranked by trade value. Stars show how well each player played; the score adds age, health, trend, draft pedigree and contract.
+          Ranked by trade value. Stars show how well each player played; the score adds age, health, trend, draft pedigree, prestige and contract.
         </p>
       </section>
 
