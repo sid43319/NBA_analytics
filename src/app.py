@@ -24,6 +24,10 @@ from analyze import (
     format_trade_value_prompt,
 )
 
+# Groq retired llama-3.1-8b-instant; gpt-oss-120b is the strongest free model on Groq.
+# It reasons before answering, so max_tokens has to leave room for that.
+GROQ_MODEL = "openai/gpt-oss-120b"
+
 st.set_page_config(page_title="NBA Analytics Lab", layout="wide")
 st.title("NBA Analytics Lab")
 
@@ -35,6 +39,12 @@ def get_data():
     df = load_data()
     df = add_efficiency_metrics(df)
     return df
+
+@st.cache_data(show_spinner="Scoring every season (first run takes about a minute)...")
+def get_scored():
+    # Score all seasons in one pass: _era_normalize groups by SEASON, and
+    # progression_bonus needs each player's previous season in the frame.
+    return compute_trade_value(get_data())
 
 @st.cache_data
 def get_trades():
@@ -81,8 +91,9 @@ if view == "Player Lookup":
                         from groq import Groq
                         client = Groq()
                         message = client.chat.completions.create(
-                            model="llama-3.1-8b-instant",
-                            max_tokens=300,
+                            model=GROQ_MODEL,
+                            reasoning_effort="low",
+                            max_tokens=2000,
                             messages=[{"role": "user", "content": prompt}]
                         )
                         summary = message.choices[0].message.content
@@ -273,8 +284,9 @@ elif view == "Trade Value":
                     from groq import Groq
                     client = Groq()
                     message = client.chat.completions.create(
-                        model="llama-3.1-8b-instant",
-                        max_tokens=350,
+                        model=GROQ_MODEL,
+                        reasoning_effort="low",
+                        max_tokens=2000,
                         messages=[{"role": "user", "content": prompt}]
                     )
                     analysis = message.choices[0].message.content
@@ -334,11 +346,13 @@ elif view == "Trade Evaluator":
         st.stop()
 
     # ── Get trade score for this player from existing model ───────────────────
-    player_df = cast(pd.DataFrame, df.loc[df["PLAYER_NAME"] == selected_player_str])
+    # Look the player up in the dataset scored as a whole, so each stat is
+    # normalized against every player in that season. Scoring only this
+    # player's row would compare him to himself (every stat -> 0.5).
+    scored_all = get_scored()
+    scored_df = cast(pd.DataFrame, scored_all.loc[scored_all["PLAYER_NAME"] == selected_player_str])
     if selected_season:
-        player_df = cast(pd.DataFrame, player_df.loc[player_df["SEASON"] == selected_season])
-
-    scored_df = compute_trade_value(player_df)
+        scored_df = cast(pd.DataFrame, scored_df.loc[scored_df["SEASON"] == selected_season])
     if not scored_df.empty:
         top_row = scored_df.iloc[0]
         player_tier = str(top_row.get("tier", "Unknown"))
@@ -437,8 +451,9 @@ elif view == "Trade Evaluator":
             from groq import Groq
             client = Groq()
             message = client.chat.completions.create(
-                model="llama-3.1-8b-instant",
-                max_tokens=500,
+                model=GROQ_MODEL,
+                reasoning_effort="low",
+                max_tokens=2000,
                 messages=[{"role": "user", "content": prompt}]
             )
             evaluation = message.choices[0].message.content

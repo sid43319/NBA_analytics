@@ -5,3 +5,8 @@ __pycache__/
 data/raw/
 .envpw
 .env
+
+# v2
+api/.cache/
+web/node_modules/
+web/.next/

@@ -1,0 +1,329 @@
+"""
+Thin HTTP layer over the existing analytics code in src/.
+
+This file only *calls* analyze.py and trades.py. It does not change any
+scoring, similarity, or cleaning logic. If a number looks wrong in the
+web app, the fix belongs in src/, not here.
+
+Run from the project root:
+    .venv\\Scripts\\python.exe -m uvicorn api.main:app --reload --port 8000
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+import threading
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+
+import pandas as pd
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+load_dotenv(PROJECT_ROOT / ".env")  # GROQ_API_KEY, same file the Streamlit app reads
+
+# Strongest free model on Groq (llama-3.1-8b-instant was retired).
+GROQ_MODEL = "openai/gpt-oss-120b"
+
+import analyze  # noqa: E402
+import trades  # noqa: E402
+
+CACHE_DIR = PROJECT_ROOT / "api" / ".cache"
+SCORED_CACHE = CACHE_DIR / "scored.pkl"
+SUMMARY_CACHE = CACHE_DIR / "summaries.json"
+_summary_lock = threading.Lock()
+
+app = FastAPI(title="NBA Analytics Lab API", version="2.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+
+# ── Data loading ──────────────────────────────────────────────────────────────
+# compute_trade_value is run ONCE on the full multi-season dataset, so that
+# _era_normalize compares each player against their whole season and
+# progression_bonus can see the previous season. Scoring a single player's
+# rows on their own would min-max normalize a group of one (every stat -> 0.5).
+#
+# Scoring every season takes about a minute (progression_bonus scans the
+# dataframe once per row), so the result is cached to disk and rebuilt only
+# when the processed CSV or the model files change.
+
+
+def _source_stamp() -> float:
+    files = [analyze.DATA_PATH, PROJECT_ROOT / "src" / "analyze.py"]
+    return max(f.stat().st_mtime for f in files if f.exists())
+
+
+@lru_cache(maxsize=1)
+def get_raw() -> pd.DataFrame:
+    return analyze.add_efficiency_metrics(analyze.load_data())
+
+
+@lru_cache(maxsize=1)
+def get_scored() -> pd.DataFrame:
+    stamp = _source_stamp()
+    if SCORED_CACHE.exists() and SCORED_CACHE.stat().st_mtime >= stamp:
+        return pd.read_pickle(SCORED_CACHE)
+
+    scored = analyze.compute_trade_value(get_raw())
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    scored.to_pickle(SCORED_CACHE)
+    return scored
+
+
+@lru_cache(maxsize=1)
+def get_trades() -> pd.DataFrame:
+    return trades.load_trades()
+
+
+# ── Serialization helpers ─────────────────────────────────────────────────────
+
+# CSV column -> JSON key. Only columns present in the data are sent.
+FIELD_MAP = {
+    "PLAYER_ID": "player_id",
+    "PLAYER_NAME": "name",
+    "TEAM_ABBREVIATION": "team",
+    "SEASON": "season",
+    "AGE": "age",
+    "GP": "gp",
+    "MIN": "min",
+    "PTS": "pts",
+    "REB": "reb",
+    "AST": "ast",
+    "STL": "stl",
+    "BLK": "blk",
+    "TOV": "tov",
+    "FG_PCT": "fg_pct",
+    "FG3_PCT": "fg3_pct",
+    "FT_PCT": "ft_pct",
+    "TS_PCT": "ts_pct",
+    "USG_PCT": "usg_pct",
+    "NET_RATING": "net_rating",
+    "OFF_RATING": "off_rating",
+    "DEF_RATING": "def_rating",
+    "PIE": "pie",
+    "AST_PCT": "ast_pct",
+    "REB_PCT": "reb_pct",
+    "PLUS_MINUS": "plus_minus",
+    "W": "team_wins",
+    "trade_score": "trade_score",
+    "upside_score": "upside_score",
+    "combined_value": "combined_value",
+    "progression_bonus": "progression_bonus",
+    "tier": "tier",
+    "stars": "stars_text",
+    "pick_value": "pick_value",
+    "model_profile": "model_profile",
+}
+
+
+def _clean(value):
+    """Make a pandas/numpy scalar JSON-safe; NaN becomes null, never 0."""
+    if value is None:
+        return None
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    return value
+
+
+def _row(row: pd.Series) -> dict:
+    out = {key: _clean(row[col]) for col, key in FIELD_MAP.items() if col in row.index}
+    stars_text = out.get("stars_text") or ""
+    out["stars"] = stars_text.count("★")
+    return out
+
+
+def _fold(text: str) -> str:
+    """Lowercase and strip accents so 'doncic' finds 'Dončić'."""
+    normalized = unicodedata.normalize("NFKD", str(text))
+    return "".join(c for c in normalized if not unicodedata.combining(c)).lower()
+
+
+def _player_rows(player_id: int) -> pd.DataFrame:
+    df = get_scored()
+    rows = df[df["PLAYER_ID"] == player_id]
+    if rows.empty:
+        raise HTTPException(status_code=404, detail=f"No player with id {player_id}")
+    return rows.sort_values("SEASON")
+
+
+# ── Endpoints ─────────────────────────────────────────────────────────────────
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/api/meta")
+def meta():
+    df = get_scored()
+    seasons = sorted(df["SEASON"].astype(str).unique().tolist())
+    return {
+        "seasons": seasons,
+        "latest_season": seasons[-1] if seasons else None,
+        "tiers": [label for _, label in analyze.TIER_THRESHOLDS],
+        "player_count": int(df["PLAYER_ID"].nunique()),
+        "model_profile": _clean(df["model_profile"].iloc[0]) if len(df) else None,
+    }
+
+
+@app.get("/api/players")
+def search_players(q: str = Query("", max_length=60), limit: int = Query(12, ge=1, le=50)):
+    """Search by name. Returns each player's most recent season as a summary."""
+    df = get_scored()
+    latest = df.sort_values("SEASON").groupby("PLAYER_ID").tail(1)
+    if q.strip():
+        needle = _fold(q.strip())
+        latest = latest[latest["PLAYER_NAME"].map(_fold).str.contains(needle, regex=False)]
+    latest = latest.sort_values("trade_score", ascending=False).head(limit)
+    season_counts = df.groupby("PLAYER_ID")["SEASON"].nunique()
+    results = []
+    for _, row in latest.iterrows():
+        item = _row(row)
+        item["season_count"] = int(season_counts.get(row["PLAYER_ID"], 1))
+        results.append(item)
+    return results
+
+
+@app.get("/api/players/{player_id}")
+def player_detail(player_id: int):
+    rows = _player_rows(player_id)
+    seasons = [_row(r) for _, r in rows.iterrows()]
+    return {
+        "player_id": player_id,
+        "name": seasons[-1]["name"],
+        "seasons": seasons,
+    }
+
+
+@app.get("/api/leaderboard")
+def leaderboard(
+    season: str | None = None,
+    tier: str | None = None,
+    min_gp: int = Query(20, ge=0, le=82),
+    limit: int = Query(50, ge=1, le=200),
+):
+    df = get_scored()
+    if season is None:
+        season = str(df["SEASON"].astype(str).max())
+    df = df[df["SEASON"].astype(str) == season]
+    df = df[df["GP"] >= min_gp]
+    if tier:
+        df = df[df["tier"] == tier]
+    df = df.sort_values("trade_score", ascending=False).head(limit)
+    return {"season": season, "players": [_row(r) for _, r in df.iterrows()]}
+
+
+@app.get("/api/players/{player_id}/comparables")
+def comparables(player_id: int, season: str | None = None, n: int = Query(5, ge=1, le=15)):
+    """Similar historical trades, using trades.get_trade_evaluation unchanged."""
+    return _evaluation(player_id, season, n)
+
+
+def _evaluation(player_id: int, season: str | None, n: int) -> dict:
+    rows = _player_rows(player_id)
+    if season:
+        season_rows = rows[rows["SEASON"].astype(str) == season]
+        if season_rows.empty:
+            raise HTTPException(status_code=404, detail=f"No {season} season for player {player_id}")
+        rows = season_rows
+    target = rows.iloc[-1]
+    name = str(target["PLAYER_NAME"])
+    season_str = str(target["SEASON"])
+
+    # extract_player_stats_for_comparison looks players up by name, so pass
+    # only this player's rows to avoid picking up a namesake.
+    stats = trades.extract_player_stats_for_comparison(
+        get_raw()[get_raw()["PLAYER_ID"] == player_id], name, season_str
+    )
+    comp_df, prompt = trades.get_trade_evaluation(
+        player_name=name,
+        player_stats=stats,
+        player_tier=str(target["tier"]),
+        player_trade_score=float(target["trade_score"]),
+        player_upside_score=float(target["upside_score"]),
+        trades_df=get_trades(),
+        n_comparables=n,
+    )
+    comps = [{k: _clean(v) for k, v in rec.items()} for rec in comp_df.to_dict(orient="records")]
+    return {
+        "player": _row(target),
+        "target_stats": {k: _clean(v) for k, v in stats.items()},
+        "comparables": comps,
+        "prompt": prompt,
+    }
+
+
+# ── AI summary ────────────────────────────────────────────────────────────────
+# Sends the prompt your model already builds (trades.format_comparables_prompt,
+# via get_trade_evaluation) to Groq. Results are cached on disk per player and
+# season, so each summary uses the free quota once.
+
+
+def _load_summaries() -> dict:
+    if SUMMARY_CACHE.exists():
+        try:
+            return json.loads(SUMMARY_CACHE.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+@app.get("/api/players/{player_id}/summary")
+def get_summary(player_id: int, season: str):
+    """Return a cached summary, or null if none has been generated yet."""
+    return {"summary": _load_summaries().get(f"{player_id}:{season}")}
+
+
+@app.post("/api/players/{player_id}/summary")
+def create_summary(player_id: int, season: str, refresh: bool = False):
+    key = f"{player_id}:{season}"
+    if not refresh:
+        cached = _load_summaries().get(key)
+        if cached:
+            return {"summary": cached}
+
+    evaluation = _evaluation(player_id, season, 5)
+
+    from groq import APIConnectionError, APIStatusError, Groq
+
+    try:
+        response = Groq().chat.completions.create(
+            model=GROQ_MODEL,
+            reasoning_effort="medium",
+            max_completion_tokens=4000,  # room for reasoning plus the answer
+            messages=[{"role": "user", "content": evaluation["prompt"]}],
+        )
+    except APIStatusError as e:
+        if e.status_code == 429:
+            raise HTTPException(429, "Groq free-tier limit reached. Try again in a minute.")
+        if e.status_code == 401:
+            raise HTTPException(502, "Groq rejected the API key. Check GROQ_API_KEY in .env.")
+        raise HTTPException(502, f"Groq returned an error ({e.status_code}).")
+    except APIConnectionError:
+        raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
+
+    text = (response.choices[0].message.content or "").strip()
+    if not text:
+        raise HTTPException(502, "The model returned an empty answer. Try regenerating.")
+
+    summary = {"text": text, "model": GROQ_MODEL}
+    with _summary_lock:
+        data = _load_summaries()
+        data[key] = summary
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        SUMMARY_CACHE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"summary": summary}

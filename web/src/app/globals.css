@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #06080d;
+  --surface: #0d121b;
+  --surface-2: #131a26;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --text: #f2f4f8;
+  --muted: #8b95a8;
+  --dim: #5c6679;
+  --gold: #f5b83d;
+  --good: #4ade80;
+  --bad: #f87171;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--text);
+  --color-muted: var(--muted);
+  --color-dim: var(--dim);
+  --color-gold: var(--gold);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-barlow);
+}
+
+html {
+  background: var(--bg);
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(80, 110, 200, 0.10), transparent 60%),
+    radial-gradient(900px 500px at -10% 10%, rgba(245, 184, 61, 0.05), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: var(--font-inter), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: var(--font-barlow), "Arial Narrow", sans-serif;
+  letter-spacing: 0.005em;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Thin court-line texture used behind hero sections */
+.court-lines {
+  background-image:
+    radial-gradient(circle at 88% 50%, transparent 140px, rgba(255, 255, 255, 0.06) 141px, transparent 143px),
+    radial-gradient(circle at 88% 50%, transparent 260px, rgba(255, 255, 255, 0.04) 261px, transparent 263px),
+    linear-gradient(90deg, transparent calc(88% - 1px), rgba(255, 255, 255, 0.05) calc(88% - 1px), rgba(255, 255, 255, 0.05) 88%, transparent 88%);
+}
+
+/* Foil shimmer for Superstar stars */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.foil {
+  background: linear-gradient(100deg, #f5b83d 20%, #fff3c4 40%, #f5b83d 60%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 4s linear infinite;
+}
+
+::selection {
+  background: rgba(245, 184, 61, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .foil { animation: none; }
+}
