@@ -14,12 +14,13 @@ type Props = {
   name: string;
   seasons: SeasonRow[];
   peak: SeasonRow;
+  peakValue: SeasonRow;
   photo: PlayerPhoto | null;
   headlineAwards: CareerAward[];
 };
 
 // Career profile header: who he is, how long, and his best level. No trade value here.
-export default function OverviewHero({ name, seasons, peak, photo, headlineAwards }: Props) {
+export default function OverviewHero({ name, seasons, peak, peakValue, photo, headlineAwards }: Props) {
   const latest = seasons[seasons.length - 1];
   const t = team(peak.team);
   const ps = tierStyle(peak.tier);
@@ -135,6 +136,16 @@ export default function OverviewHero({ name, seasons, peak, photo, headlineAward
                 className="mt-1 inline-block text-xs text-white/60 underline-offset-4 tabular hover:text-white hover:underline"
               >
                 {peak.season} · production {fmt.num(peak.production_score)}
+              </Link>
+            </div>
+            <div className="border-l border-white/15 pb-1 pl-6">
+              <p className="text-[11px] uppercase tracking-[0.2em] text-white/55">Peak trade value</p>
+              <p className="font-display text-2xl font-bold leading-none tabular">{fmt.num(peakValue.trade_score)}</p>
+              <Link
+                href={`/player/${peakValue.player_id}/${peakValue.season}`}
+                className="mt-1 inline-block text-xs text-white/60 underline-offset-4 tabular hover:text-white hover:underline"
+              >
+                {peakValue.season} · age {fmt.int(peakValue.age)}
               </Link>
             </div>
           </motion.div>

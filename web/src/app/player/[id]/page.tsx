@@ -64,6 +64,7 @@ export default async function PlayerOverviewPage({ params, searchParams }: PageP
   const real = seasons.filter((s) => (s.gp ?? 0) >= 20);
   const pool = real.length ? real : seasons;
   const peak = pool.reduce((best, s) => ((s.production_score ?? 0) > (best.production_score ?? 0) ? s : best));
+  const peakValue = seasons.reduce((best, s) => (s.trade_score > best.trade_score ? s : best));
 
   const [photo, awards] = await Promise.all([
     getPlayerPhoto(player.name),
@@ -77,7 +78,7 @@ export default async function PlayerOverviewPage({ params, searchParams }: PageP
 
   return (
     <div className="pb-24">
-      <OverviewHero name={player.name} seasons={seasons} peak={peak} photo={photo} headlineAwards={headline} />
+      <OverviewHero name={player.name} seasons={seasons} peak={peak} peakValue={peakValue} photo={photo} headlineAwards={headline} />
 
       <div className="mx-auto max-w-7xl px-6">
         <section className="py-14">

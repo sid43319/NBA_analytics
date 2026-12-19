@@ -61,14 +61,19 @@ export default function CoverHero({
               aria-label={`${h.name}${bestSeasons[h.playerId] ? `, best season ${bestSeasons[h.playerId]}` : ""}`}
             />
             <figcaption className="pointer-events-none absolute inset-x-0 top-0 z-[2] pl-[20%] pr-[8%] pt-4">
-              <span className="block font-display text-lg font-extrabold uppercase leading-none tracking-tight sm:text-2xl">
+              <Link
+                href={`/player/${h.playerId}`}
+                className="pointer-events-auto block font-display text-lg font-extrabold uppercase leading-none tracking-tight underline-offset-4 hover:underline sm:text-2xl"
+                aria-label={`${h.name} career overview`}
+              >
                 {h.name.split(" ").slice(-1)[0].replace("O'Neal", "Shaq")}
+              </Link>
+              <span className="mt-1 flex flex-wrap gap-x-3 text-[10px] font-medium uppercase tracking-wider text-white/0 transition group-hover:text-white/80">
+                {bestSeasons[h.playerId] && <span>Best season {bestSeasons[h.playerId]} →</span>}
+                <Link href={`/player/${h.playerId}`} className="pointer-events-auto hover:text-white">
+                  Career →
+                </Link>
               </span>
-              {bestSeasons[h.playerId] && (
-                <span className="mt-1 block text-[10px] font-medium uppercase tracking-wider text-white/0 transition group-hover:text-white/80">
-                  Best season {bestSeasons[h.playerId]} →
-                </span>
-              )}
               <a
                 href={h.fileUrl}
                 target="_blank"
