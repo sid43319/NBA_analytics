@@ -1,11 +1,13 @@
-This is my NBA analytics project in progress.
+This is my NBA analytics project.
 
 Summary:
 - Working on a dataset-driven analytics pipeline for NBA player performance.
 - Includes data cleaning, loading, exploration, and model-ready preparation.
 - Still under development: more analysis, improved visualizations, and predictive modeling coming soon.
 
-Status: In progress — iterating quickly and refining the workflow.
+Status: Finished version 2.4
+
+
 ## Running v2 (web app)
 
 v2 has two parts. Run each in its own terminal, from the project root.
