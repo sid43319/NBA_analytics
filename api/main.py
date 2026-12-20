@@ -6,22 +6,26 @@ scoring, similarity, or cleaning logic. If a number looks wrong in the
 web app, the fix belongs in src/, not here.
 
 Run from the project root:
-    .venv\\Scripts\\python.exe -m uvicorn api.main:app --reload --port 8000
+    .venv\\Scripts\\python.exe -m uvicorn api.main:app --port 8000
+On Render, see render.yaml (ALLOWED_ORIGINS and GROQ_API_KEY are settings).
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import threading
+import time
 import unicodedata
+from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -41,12 +45,53 @@ SUMMARY_CACHE = CACHE_DIR / "summaries.json"
 _summary_lock = threading.Lock()
 
 app = FastAPI(title="NBA Analytics Lab API", version="2.0.0")
+# Sites allowed to call the API from the browser. Locally that's the Next.js
+# dev server; on Render, set ALLOWED_ORIGINS to the Vercel address(es),
+# comma-separated, e.g. https://nba-value.vercel.app
+ALLOWED_ORIGINS = [
+    o.strip().rstrip("/")
+    for o in os.environ.get("ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+
+# ── AI summary limits ─────────────────────────────────────────────────────────
+# Only new Groq calls count (cached summaries are free). Keeps a public site
+# from using up the free Groq quota. Per-IP and site-wide, kept in memory.
+AI_LIMIT_PER_IP_HOUR = int(os.environ.get("AI_LIMIT_PER_IP_HOUR", "10"))
+AI_LIMIT_PER_DAY = int(os.environ.get("AI_LIMIT_PER_DAY", "300"))
+_ai_calls: dict[str, deque] = {}
+_ai_day: deque = deque()
+_ai_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    # Render and Vercel sit behind a proxy that puts the real address first
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+
+
+def _check_ai_limit(request: Request) -> None:
+    now = time.time()
+    ip = _client_ip(request)
+    with _ai_lock:
+        while _ai_day and now - _ai_day[0] > 86400:
+            _ai_day.popleft()
+        calls = _ai_calls.setdefault(ip, deque())
+        while calls and now - calls[0] > 3600:
+            calls.popleft()
+        if len(_ai_day) >= AI_LIMIT_PER_DAY:
+            raise HTTPException(429, "The site's daily AI summary limit is used up. Try again tomorrow.")
+        if len(calls) >= AI_LIMIT_PER_IP_HOUR:
+            raise HTTPException(429, "You've made a lot of AI summaries this hour. Try again later.")
+        calls.append(now)
+        _ai_day.append(now)
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -364,7 +409,7 @@ def _groq_json(prompt: str) -> str:
         if e.status_code == 429:
             raise HTTPException(429, "Groq free-tier limit reached. Try again in a minute.")
         if e.status_code == 401:
-            raise HTTPException(502, "Groq rejected the API key. Check GROQ_API_KEY in .env.")
+            raise HTTPException(502, "Groq rejected the API key. Check the GROQ_API_KEY setting.")
         raise HTTPException(502, f"Groq returned an error ({e.status_code}).")
     except APIConnectionError:
         raise HTTPException(502, "Couldn't reach Groq. Check your internet connection.")
@@ -432,12 +477,13 @@ def get_summary(player_id: int, season: str):
 
 
 @app.post("/api/players/{player_id}/summary")
-def create_summary(player_id: int, season: str, refresh: bool = False):
+def create_summary(player_id: int, season: str, request: Request, refresh: bool = False):
     key = f"{SUMMARY_VERSION}:{player_id}:{season}"
     if not refresh:
         cached = _load_summaries().get(key)
         if cached:
             return {"summary": cached}
+    _check_ai_limit(request)
 
     raw = _groq_json(_summary_prompt(player_id, season))
     try:
@@ -491,12 +537,13 @@ OFFICIAL AWARDS (NBA.com), CAREER: {awards_mod.describe_for_prompt(awards)}"""
 
 
 @app.post("/api/players/{player_id}/career-summary")
-def create_career_summary(player_id: int, refresh: bool = False):
+def create_career_summary(player_id: int, request: Request, refresh: bool = False):
     key = f"{CAREER_SUMMARY_VERSION}:{player_id}"
     if not refresh:
         cached = _load_summaries().get(key)
         if cached:
             return {"summary": cached}
+    _check_ai_limit(request)
 
     raw = _groq_json(_career_prompt(player_id))
     try:

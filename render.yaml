@@ -1,0 +1,19 @@
+# Render blueprint for the API (free plan). In Render: New > Blueprint, pick
+# this repo. It asks for the two settings marked sync: false.
+services:
+  - type: web
+    name: nba-value-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r api/requirements.txt
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.9
+      - key: GROQ_API_KEY        # from console.groq.com; never put it in the repo
+        sync: false
+      - key: ALLOWED_ORIGINS     # the Vercel address, e.g. https://nba-value.vercel.app
+        sync: false
+      - key: NBA_AWARDS_TIMEOUT  # NBA.com often blocks cloud servers; fail fast
+        value: "8"

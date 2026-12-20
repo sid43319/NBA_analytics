@@ -7,7 +7,9 @@ the trade value model. Each player's awards are cached on disk for a week.
 
 from __future__ import annotations
 
+import csv
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -15,6 +17,21 @@ from pathlib import Path
 CACHE_FILE = Path(__file__).resolve().parent / ".cache" / "awards.json"
 CACHE_TTL = 7 * 24 * 3600
 _lock = threading.Lock()
+
+# NBA.com often blocks cloud servers. After a failed fetch, stop trying for
+# a while and use the honors we already have (data/processed/honors.csv:
+# All-NBA, All-Defensive, MVP, DPOY) instead of making every page wait.
+FETCH_TIMEOUT = int(os.environ.get("NBA_AWARDS_TIMEOUT", "30"))
+RETRY_AFTER = 3600
+_blocked_until = 0.0
+HONORS_FILE = Path(__file__).resolve().parent.parent / "data" / "processed" / "honors.csv"
+HONORS_DESC = {
+    "MVP": ("NBA Most Valuable Player", None),
+    "DPOY": ("NBA Defensive Player of the Year", None),
+    "ALL_NBA_1": ("All-NBA", "1"), "ALL_NBA_2": ("All-NBA", "2"), "ALL_NBA_3": ("All-NBA", "3"),
+    "ALL_DEF_1": ("All-Defensive Team", "1"), "ALL_DEF_2": ("All-Defensive Team", "2"),
+}
+_honors: dict[str, list[dict]] | None = None
 
 # description -> (short label, category). Order of this dict sets display order.
 # "major" awards get badges; "minor" ones (weekly/monthly) are only counted.
@@ -59,7 +76,7 @@ def _label(desc: str, team_number) -> str:
 def _fetch(player_id: int) -> list[dict]:
     from nba_api.stats.endpoints import playerawards
 
-    df = playerawards.PlayerAwards(player_id=player_id, timeout=30).get_data_frames()[0]
+    df = playerawards.PlayerAwards(player_id=player_id, timeout=FETCH_TIMEOUT).get_data_frames()[0]
     out = []
     for rec in df.to_dict(orient="records"):
         desc = str(rec.get("DESCRIPTION") or "")
@@ -70,6 +87,22 @@ def _fetch(player_id: int) -> list[dict]:
             team_number = None if team_number != team_number else str(int(team_number))
         out.append({"desc": desc, "season": str(rec.get("SEASON") or ""), "team_number": team_number})
     return out
+
+
+def _from_honors(player_id: int) -> list[dict]:
+    """Fallback awards from honors.csv, in the same shape _fetch returns."""
+    global _honors
+    if _honors is None:
+        _honors = {}
+        if HONORS_FILE.exists():
+            with HONORS_FILE.open(encoding="utf-8") as f:
+                for row in csv.DictReader(f):
+                    if row["AWARD"] in HONORS_DESC:
+                        desc, num = HONORS_DESC[row["AWARD"]]
+                        _honors.setdefault(row["PLAYER_ID"], []).append(
+                            {"desc": desc, "season": row["SEASON"], "team_number": num}
+                        )
+    return _honors.get(str(player_id), [])
 
 
 def _load() -> dict:
@@ -90,14 +123,20 @@ def get_awards(player_id: int) -> dict:
     key = str(player_id)
     cache = _load()
     entry = cache.get(key)
+    global _blocked_until
     if not entry or time.time() - entry.get("fetched", 0) > CACHE_TTL:
         try:
+            if time.time() < _blocked_until:
+                raise RuntimeError("NBA.com recently unreachable")
             raw = _fetch(player_id)
         except Exception:
+            _blocked_until = max(_blocked_until, time.time() + RETRY_AFTER)
             if entry:
                 raw = entry["raw"]  # stale is better than nothing
             else:
-                return {"available": False, "by_season": {}, "career": [], "minor": []}
+                raw = _from_honors(player_id)
+                if not raw:
+                    return {"available": False, "by_season": {}, "career": [], "minor": []}
         else:
             with _lock:
                 cache = _load()

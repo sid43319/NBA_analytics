@@ -1,7 +1,7 @@
 // Typed client for the FastAPI layer in ../api/main.py.
 // Field names mirror FIELD_MAP there; null always means "not in the data".
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 export type SeasonRow = {
   player_id: number;

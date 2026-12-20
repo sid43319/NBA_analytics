@@ -1,4 +1,9 @@
-fastapi>=0.115
-uvicorn[standard]>=0.30
-groq>=1.0
-python-dotenv>=1.0
+# What the API needs on a server (Render). The root requirements.txt is the
+# full local dev environment (Streamlit, Jupyter, ...).
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pandas==3.0.2
+numpy==2.4.4
+groq==1.4.0
+python-dotenv==1.2.2
+nba_api==1.11.4
