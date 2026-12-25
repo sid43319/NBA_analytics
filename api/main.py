@@ -414,7 +414,7 @@ def player_awards(player_id: int):
 # Results are cached on disk per player and season, so each one uses the free
 # quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
 
-SUMMARY_VERSION = "v9"
+SUMMARY_VERSION = "v10"
 
 SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
 Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
@@ -472,8 +472,9 @@ def _now_line(p: dict) -> str:
     if not p.get("moved"):
         return ""
     how = f", {p['move_type']} on {p['move_date']}" if p.get("move_type") else ""
-    return (f"\nTEAM NOW: {p['current_team']} (left {p['team']} after that season{how}). "
-            "Do not describe him as still playing for his old team.")
+    return (f"\nMOVED AFTER THIS SEASON: he played for {p['team']} in {p['season']}, and every stat below is with "
+            f"{p['team']}. He has since joined {p['current_team']}{how} and has no stats there in this data. "
+            f"Say his {p['season']} numbers were with {p['team']}, and mention once that he is now with {p['current_team']}.")
 
 
 def _contract_line(p: dict) -> str:
