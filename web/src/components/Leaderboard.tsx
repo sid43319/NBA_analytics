@@ -3,16 +3,18 @@
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "motion/react";
-import { fmt, splitName, type SeasonRow } from "@/lib/api";
+import { fmt, splitName, teamNow, type SeasonRow } from "@/lib/api";
 import { team, tierStyle } from "@/lib/teams";
 import type { PlayerPhoto } from "@/lib/wiki";
 import Stars from "./Stars";
+import Face from "./Face";
+import TeamLine from "./TeamLine";
 
 export function Spotlight({ players, photos = [] }: { players: SeasonRow[]; photos?: (PlayerPhoto | null)[] }) {
   return (
     <div className="grid gap-5 md:grid-cols-3">
       {players.map((p, i) => {
-        const t = team(p.team);
+        const t = team(teamNow(p));
         const { first, last } = splitName(p.name);
         const ts = tierStyle(p.tier);
         const photo = photos[i];
@@ -67,6 +69,7 @@ export function Spotlight({ players, photos = [] }: { players: SeasonRow[]; phot
               <div className="flex flex-1 flex-col px-7 pb-7 pt-2">
               <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/60">
                 {t.city} {t.name}
+                {p.moved && <span className="normal-case tracking-normal text-white/60"> · from {team(p.team).name}</span>}
               </p>
               <p className="mt-5 text-base text-white/80">{first}</p>
               <p
@@ -106,7 +109,7 @@ export function Spotlight({ players, photos = [] }: { players: SeasonRow[]; phot
 export function RankList({ players, startRank = 1 }: { players: SeasonRow[]; startRank?: number }) {
   return (
     <div className="overflow-hidden rounded-3xl border border-line bg-surface/60">
-      <div className="hidden grid-cols-[3rem_minmax(0,1fr)_7rem_4rem_repeat(3,4rem)_10rem] items-center gap-4 border-b border-line px-6 py-3 text-[11px] uppercase tracking-wider text-dim md:grid">
+      <div className="hidden grid-cols-[2.5rem_minmax(0,1fr)_6rem_2.5rem_repeat(3,3rem)_8rem] items-center gap-4 border-b border-line px-6 py-3 text-[11px] uppercase tracking-wider text-dim md:grid lg:grid-cols-[2.5rem_minmax(0,1fr)_7rem_3rem_repeat(3,3.5rem)_10rem]">
         <span>#</span>
         <span>Player</span>
         <span>Rating</span>
@@ -118,29 +121,22 @@ export function RankList({ players, startRank = 1 }: { players: SeasonRow[]; sta
       </div>
       <ul>
         {players.map((p, i) => {
-          const t = team(p.team);
           const ts = tierStyle(p.tier);
           return (
-            <motion.li
-              key={p.player_id}
-              initial={{ opacity: 0, x: -12 }}
-              whileInView={{ opacity: 1, x: 0 }}
-              viewport={{ once: true, margin: "-40px" }}
-              transition={{ duration: 0.35, delay: Math.min(i, 8) * 0.03 }}
-            >
+            <li key={p.player_id}>
               <Link
                 href={`/player/${p.player_id}/${p.season}`}
-                className="group grid grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-4 border-b border-line px-6 py-4 transition last:border-0 hover:bg-white/[0.03] md:grid-cols-[3rem_minmax(0,1fr)_7rem_4rem_repeat(3,4rem)_10rem]"
+                className="group grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-4 py-3 transition last:border-0 sm:gap-4 sm:px-6 hover:bg-white/[0.03] md:grid-cols-[2.5rem_minmax(0,1fr)_6rem_2.5rem_repeat(3,3rem)_8rem] lg:grid-cols-[2.5rem_minmax(0,1fr)_7rem_3rem_repeat(3,3.5rem)_10rem]"
               >
                 <span className="font-display text-2xl font-bold text-dim tabular">{startRank + i}</span>
-                <span className="flex min-w-0 items-center gap-3">
-                  <span className="h-9 w-1 shrink-0 rounded-full" style={{ background: t.accent }} aria-hidden />
+                <span className="flex min-w-0 items-center gap-3.5">
+                  <Face playerId={p.player_id} name={p.name} teamAbbr={teamNow(p)} />
                   <span className="min-w-0">
                     <span className="block truncate font-display text-xl font-bold leading-tight transition group-hover:text-gold">
                       {p.name}
                     </span>
                     <span className="block text-xs text-muted">
-                      {p.team} · <span style={{ color: ts.color }}>{p.tier}</span>
+                      <TeamLine player={p} /> · <span style={{ color: ts.color }}>{p.tier}</span>
                     </span>
                   </span>
                 </span>
@@ -165,7 +161,7 @@ export function RankList({ players, startRank = 1 }: { players: SeasonRow[]; sta
                   <span className="w-10 text-right font-display text-lg font-bold tabular">{fmt.num(p.trade_score)}</span>
                 </span>
               </Link>
-            </motion.li>
+            </li>
           );
         })}
       </ul>

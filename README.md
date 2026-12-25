@@ -38,3 +38,8 @@ Player photos come from Wikimedia Commons, use free licenses only, and are credi
 - **Site on Vercel.** Import the repo, set the root directory to `web`, and add `NEXT_PUBLIC_API_URL` = the Render address (no trailing slash).
 - AI summaries are limited to 10 new ones per visitor per hour and 300 per day (`AI_LIMIT_PER_IP_HOUR`, `AI_LIMIT_PER_DAY`). Cached summaries don't count.
 - If NBA.com blocks the server, awards fall back to the All-NBA / All-Defensive / MVP / DPOY honors in `data/processed/honors.csv`.
+
+## Rosters and faces
+
+- `src/scripts/fetch_rosters.py` saves today's teams and how each player got there (`data/processed/rosters.csv`). It only changes which team is shown; stats and values stay on the last finished season. Run it again after big trades, then commit the file.
+- `src/scripts/fetch_faces.py` makes the small face crops in `web/public/faces` from free-license Wikimedia photos and records the credits.

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, fmt, nextSeason } from "@/lib/api";
 import { tierStyle } from "@/lib/teams";
 import { RankList, Spotlight } from "@/components/Leaderboard";
 import ApiDown from "@/components/ApiDown";
@@ -19,6 +19,7 @@ export default async function Board({ searchParams }: PageProps<"/board">) {
   }
 
   const season = board.season;
+  const showsRosters = season === meta.latest_season && meta.rosters_as_of;
   const players = board.players;
   const top = tier ? [] : players.slice(0, 3);
   const rest = tier ? players : players.slice(3);
@@ -43,6 +44,14 @@ export default async function Board({ searchParams }: PageProps<"/board">) {
         <p className="mt-6 max-w-xl text-base text-muted">
           Ranked by trade value. Stars show how well each player played; the score adds age, health, trend, draft pedigree, prestige and contract.
         </p>
+        {showsRosters && (
+          <p className="mt-4 max-w-xl text-sm text-muted">
+            Teams are {nextSeason(season)} rosters as of {fmt.date(meta.rosters_as_of!)}. Stats and values are from {season}.{" "}
+            <Link href="/moves" className="text-gold underline-offset-4 hover:underline">
+              See who moved
+            </Link>
+          </p>
+        )}
       </section>
 
       <nav aria-label="Season" className="-mx-6 mb-6 overflow-x-auto px-6 [scrollbar-width:none]">

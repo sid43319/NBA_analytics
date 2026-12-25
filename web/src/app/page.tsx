@@ -5,6 +5,7 @@ import { team, tierStyle } from "@/lib/teams";
 import { HEROES } from "@/lib/heroes";
 import CoverHero from "@/components/CoverHero";
 import Stars from "@/components/Stars";
+import Face from "@/components/Face";
 import ApiDown from "@/components/ApiDown";
 
 export default async function Home() {
@@ -58,9 +59,14 @@ export default async function Home() {
                       aria-hidden
                     />
                   </div>
-                  <p className="mt-4 text-xs text-dim">#1 · {t.city} {t.name}</p>
-                  <p className="truncate text-sm text-muted">{first}</p>
-                  <p className="truncate font-display text-2xl font-bold uppercase leading-none">{last}</p>
+                  <div className="mt-4 flex items-center gap-3.5">
+                    <Face playerId={p.player_id} name={p.name} teamAbbr={p.team} size={60} />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs text-muted">{t.city} {t.name}</p>
+                      <p className="truncate text-sm text-muted">{first}</p>
+                      <p className="truncate font-display text-2xl font-bold uppercase leading-none">{last}</p>
+                    </div>
+                  </div>
                   <div className="mt-4 flex items-center justify-between">
                     <Stars count={p.stars} size="sm" foil={p.tier === "Superstar"} />
                     <span className="text-xs tabular" style={{ color: ts.color }}>

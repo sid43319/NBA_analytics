@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { motion } from "motion/react";
-import { fmt, splitName, type CareerAward, type SeasonRow } from "@/lib/api";
+import { fmt, MOVE_VERB, splitName, type CareerAward, type SeasonRow } from "@/lib/api";
 import type { PlayerPhoto } from "@/lib/wiki";
 import { team, tierStyle } from "@/lib/teams";
 import Stars from "./Stars";
@@ -25,7 +25,8 @@ export default function OverviewHero({ name, seasons, peak, peakValue, photo, he
   const t = team(peak.team);
   const ps = tierStyle(peak.tier);
   const { first, last } = splitName(name);
-  const teams = [...new Set(seasons.map((s) => s.team))];
+  const teams = [...new Set([...seasons.map((s) => s.team), ...(latest.current_team ? [latest.current_team] : [])])];
+  const nowTeam = latest.current_team ? team(latest.current_team) : null;
   const span =
     seasons.length === 1 ? seasons[0].season : `${seasons[0].season} – ${latest.season}`;
 
@@ -100,7 +101,7 @@ export default function OverviewHero({ name, seasons, peak, peakValue, photo, he
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.2, duration: 0.7, ease }}
             className={`font-display font-extrabold uppercase leading-[0.85] tracking-tight break-words ${
-              last.length > 13
+              last.length > 11
                 ? "text-5xl sm:text-6xl md:text-7xl"
                 : last.length > 9
                   ? "text-6xl sm:text-7xl md:text-8xl"
@@ -118,6 +119,18 @@ export default function OverviewHero({ name, seasons, peak, peakValue, photo, he
             {span} · {seasons.length} {seasons.length === 1 ? "season" : "seasons"} in the data · latest: {latest.team}, age{" "}
             {fmt.int(latest.age)}
           </motion.p>
+          {nowTeam && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-white/85">
+              <span className="h-2 w-2 rounded-full" style={{ background: nowTeam.accent }} aria-hidden />
+              Now with the {nowTeam.city} {nowTeam.name}
+              {latest.moved && latest.move_type && latest.move_date && (
+                <span className="text-white/60">
+                  ({MOVE_VERB[latest.move_type].toLowerCase()} {fmt.date(latest.move_date)})
+                </span>
+              )}
+            </p>
+          )}
+          {latest.current_team === null && <p className="mt-2 text-sm text-white/60">Not on an NBA roster right now</p>}
 
           <motion.div
             initial={{ opacity: 0, y: 12 }}

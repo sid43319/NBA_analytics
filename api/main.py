@@ -131,6 +131,43 @@ def get_trades() -> pd.DataFrame:
     return trades.load_trades()
 
 
+ROSTER_PATH = PROJECT_ROOT / "data" / "processed" / "rosters.csv"
+
+
+@lru_cache(maxsize=1)
+def get_rosters() -> dict[int, dict]:
+    """Where each player is now (src/scripts/fetch_rosters.py). Display only: no score uses it."""
+    if not ROSTER_PATH.exists():
+        return {}
+    df = pd.read_csv(ROSTER_PATH)
+    return {int(r["PLAYER_ID"]): r for r in df.to_dict(orient="records")}
+
+
+@lru_cache(maxsize=1)
+def _latest_season() -> str:
+    return str(get_scored()["SEASON"].astype(str).max())
+
+
+def _now(player_id: int, season: str, last_team: str) -> dict:
+    """
+    Today's team, for rows from the latest season only (older rows stay as
+    they were). current_team is null when he isn't on an NBA roster.
+    """
+    rosters = get_rosters()
+    if not rosters or season != _latest_season():
+        return {}
+    r = rosters.get(int(player_id))
+    if r is None:
+        return {"current_team": None, "moved": False}
+    moved = r["TEAM"] != last_team
+    return {
+        "current_team": r["TEAM"],
+        "moved": moved,
+        "move_type": _clean(r["MOVE_TYPE"]) if moved else None,
+        "move_date": _clean(r["MOVE_DATE"]) if moved else None,
+    }
+
+
 # ── Serialization helpers ─────────────────────────────────────────────────────
 
 # CSV column -> JSON key. Only columns present in the data are sent.
@@ -205,6 +242,7 @@ def _row(row: pd.Series) -> dict:
     out = {key: _clean(row[col]) for col, key in FIELD_MAP.items() if col in row.index}
     stars_text = out.get("stars_text") or ""
     out["stars"] = stars_text.count("★") + (0.5 if "½" in stars_text else 0)
+    out.update(_now(out["player_id"], str(out["season"]), out["team"]))
     return out
 
 
@@ -239,6 +277,7 @@ def meta():
         "latest_season": seasons[-1] if seasons else None,
         "tiers": [label for _, label in analyze.TIER_THRESHOLDS],
         "player_count": int(df["PLAYER_ID"].nunique()),
+        "rosters_as_of": next((r["AS_OF"] for r in get_rosters().values()), None),
         "model_profile": _clean(df["model_profile"].iloc[0]) if len(df) else None,
     }
 
@@ -288,6 +327,19 @@ def leaderboard(
         df = df[df["tier"] == tier]
     df = df.sort_values("trade_score", ascending=False).head(limit)
     return {"season": season, "players": [_row(r) for _, r in df.iterrows()]}
+
+
+@app.get("/api/moves")
+def moves():
+    """Everyone who changed teams since last season, most valuable first."""
+    df = get_scored()
+    df = df[df["SEASON"].astype(str) == _latest_season()].sort_values("trade_score", ascending=False)
+    rows = [_row(r) for _, r in df.iterrows()]
+    return {
+        "season": _latest_season(),
+        "as_of": next((r["AS_OF"] for r in get_rosters().values()), None),
+        "players": [r for r in rows if r.get("moved")],
+    }
 
 
 @app.get("/api/season-leaders")
@@ -362,7 +414,7 @@ def player_awards(player_id: int):
 # Results are cached on disk per player and season, so each one uses the free
 # quota once. Bump SUMMARY_VERSION when the prompt changes to regenerate.
 
-SUMMARY_VERSION = "v8"
+SUMMARY_VERSION = "v9"
 
 SUMMARY_INSTRUCTIONS = """You write the "key takeaways" panel on a player's page for an NBA trade value site.
 Use only the facts below. Do not invent awards, contracts, salaries, injuries, or trade rumors.
@@ -416,6 +468,14 @@ def _groq_json(prompt: str) -> str:
     return (response.choices[0].message.content or "").strip()
 
 
+def _now_line(p: dict) -> str:
+    if not p.get("moved"):
+        return ""
+    how = f", {p['move_type']} on {p['move_date']}" if p.get("move_type") else ""
+    return (f"\nTEAM NOW: {p['current_team']} (left {p['team']} after that season{how}). "
+            "Do not describe him as still playing for his old team.")
+
+
 def _contract_line(p: dict) -> str:
     if p.get("salary") is None:
         return "no salary data"
@@ -452,7 +512,7 @@ def _summary_prompt(player_id: int, season: str) -> str:
     return f"""{SUMMARY_INSTRUCTIONS}
 
 PLAYER: {p['name']}
-SELECTED SEASON: {season} ({p['team']}, age {p['age']})
+SELECTED SEASON: {season} ({p['team']}, age {p['age']}){_now_line(p)}
 
 CAREER IN THE DATASET (regular season, per game):
 {chr(10).join(career_lines)}

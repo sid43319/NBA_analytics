@@ -96,6 +96,7 @@ export default function PlayerHero({ row, seasons, photo, seasonAwards = [], awa
           >
             <span className="mr-2 inline-block h-2 w-2 rounded-full align-middle" style={{ background: t.accent }} />
             {t.city} {t.name}
+            {row.moved && <span className="normal-case tracking-normal text-white/60"> · now {team(row.current_team).city} {team(row.current_team).name}</span>}
           </motion.p>
           <motion.p
             initial={{ opacity: 0, y: 16 }}
@@ -110,7 +111,7 @@ export default function PlayerHero({ row, seasons, photo, seasonAwards = [], awa
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.2, duration: 0.7, ease }}
             className={`font-display font-extrabold uppercase leading-[0.85] tracking-tight break-words ${
-              last.length > 13
+              last.length > 11
                 ? "text-5xl sm:text-6xl md:text-7xl"
                 : last.length > 9
                   ? "text-6xl sm:text-7xl md:text-8xl"

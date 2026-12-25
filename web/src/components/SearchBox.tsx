@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Search } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { api, type SeasonRow } from "@/lib/api";
-import { team } from "@/lib/teams";
+import { api, teamNow, type SeasonRow } from "@/lib/api";
 import Stars from "./Stars";
+import Face from "./Face";
+import TeamLine from "./TeamLine";
 
 export default function SearchBox({ autoFocus = false, large = false }: { autoFocus?: boolean; large?: boolean }) {
   const router = useRouter();
@@ -100,10 +101,9 @@ export default function SearchBox({ autoFocus = false, large = false }: { autoFo
             className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl border border-line-strong bg-surface shadow-2xl shadow-black/60"
             role="listbox"
           >
-            {error && <li className="px-4 py-3 text-sm text-bad">Can&apos;t reach the API. Is it running on port 8000?</li>}
+            {error && <li className="px-4 py-3 text-sm text-bad">Search isn&apos;t responding. It may be waking up; try again in a minute.</li>}
             {!error && results.length === 0 && <li className="px-4 py-3 text-sm text-muted">No players match &ldquo;{q}&rdquo;</li>}
             {results.map((p, i) => {
-              const t = team(p.team);
               return (
                 <li key={p.player_id} role="option" aria-selected={i === active}>
                   <button
@@ -113,11 +113,11 @@ export default function SearchBox({ autoFocus = false, large = false }: { autoFo
                       i === active ? "bg-surface-2" : ""
                     }`}
                   >
-                    <span className="h-8 w-1 rounded-full" style={{ background: t.accent }} aria-hidden />
+                    <Face playerId={p.player_id} name={p.name} teamAbbr={teamNow(p)} size={40} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-display text-lg font-bold leading-tight">{p.name}</span>
                       <span className="block text-xs text-muted">
-                        {p.team} · last season {p.season} · {p.season_count} season{p.season_count === 1 ? "" : "s"}
+                        <TeamLine player={p} /> · last season {p.season} · {p.season_count} season{p.season_count === 1 ? "" : "s"}
                       </span>
                     </span>
                     <Stars count={p.stars} size="sm" animate={false} />

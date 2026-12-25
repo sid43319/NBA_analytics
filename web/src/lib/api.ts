@@ -55,6 +55,11 @@ export type SeasonRow = {
   pick_value: string | null;
   model_profile: string | null;
   season_count?: number;
+  // Only on latest-season rows: where he plays now. null = not on an NBA roster.
+  current_team?: string | null;
+  moved?: boolean;
+  move_type?: "trade" | "signing" | "waivers" | null;
+  move_date?: string | null;
 };
 
 export type PlayerDetail = {
@@ -107,6 +112,7 @@ export type Meta = {
   latest_season: string;
   tiers: string[];
   player_count: number;
+  rosters_as_of: string | null;
 };
 
 async function get<T>(path: string, init?: RequestInit): Promise<T> {
@@ -128,6 +134,7 @@ export const api = {
     if (tier) p.set("tier", tier);
     return get<{ season: string; players: SeasonRow[] }>(`/api/leaderboard?${p}`);
   },
+  moves: () => get<{ season: string; as_of: string | null; players: SeasonRow[] }>("/api/moves"),
   search: (q: string, limit = 8, signal?: AbortSignal) =>
     get<SeasonRow[]>(`/api/players?q=${encodeURIComponent(q)}&limit=${limit}`, { signal }),
   player: (id: number) => get<PlayerDetail>(`/api/players/${id}`),
@@ -148,7 +155,21 @@ export const fmt = {
     return `${r > 0 ? "+" : ""}${r.toFixed(d)}`;
   },
   int: (v: number | null | undefined) => (v == null ? "—" : Math.round(v).toString()),
+  // "2026-07-06" -> "Jul 6, 2026" (UTC, so the day never shifts)
+  date: (v: string) =>
+    new Date(`${v}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }),
 };
+
+/** The team to show for a player today: his current one, or last season's if he has none. */
+export const teamNow = (p: SeasonRow) => p.current_team ?? p.team;
+
+export const MOVE_VERB = { trade: "Traded", signing: "Signed", waivers: "Claimed" } as const;
+
+/** "2025-26" -> "2026-27" */
+export function nextSeason(season: string): string {
+  const y = Number(season.slice(0, 4)) + 1;
+  return `${y}-${String((y + 1) % 100).padStart(2, "0")}`;
+}
 
 export function splitName(name: string): { first: string; last: string } {
   const parts = name.trim().split(/\s+/);
